@@ -46,7 +46,7 @@ public sealed class MousePositionCaptureService : IDisposable
     {
         try
         {
-            if (nCode >= 0 && wParam == (IntPtr)WM_LBUTTONDOWN)
+            if (!_disposed && !_tcs.Task.IsCompleted && nCode >= 0 && wParam == (IntPtr)WM_LBUTTONDOWN)
             {
                 var data = Marshal.PtrToStructure<MSLLHOOKSTRUCT>(lParam);
                 IntPtr child = WindowFromPoint(data.pt);
@@ -54,8 +54,10 @@ public sealed class MousePositionCaptureService : IDisposable
                 if (IsAppleMusicWindow(hwnd) && GetClientRect(hwnd, out RECT r) && r.Right > 0 && r.Bottom > 0)
                 {
                     POINT client = data.pt;
-                    ScreenToClient(hwnd, ref client);
-                    _tcs.TrySetResult((Math.Clamp(client.X * 100 / r.Right, 0, 100), Math.Clamp(client.Y * 100 / r.Bottom, 0, 100)));
+                    if (!ScreenToClient(hwnd, ref client) || client.X < 0 || client.Y < 0
+                        || client.X >= r.Right || client.Y >= r.Bottom)
+                        return CallNextHookEx(_hook, nCode, wParam, lParam);
+                    _tcs.TrySetResult((Math.Clamp((int)Math.Round(client.X * 100.0 / r.Right), 0, 100), Math.Clamp((int)Math.Round(client.Y * 100.0 / r.Bottom), 0, 100)));
                     return (IntPtr)1;
                 }
             }
@@ -77,6 +79,7 @@ public sealed class MousePositionCaptureService : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _tcs.TrySetCanceled();
 
         bool removed = _hook == IntPtr.Zero || UnhookWindowsHookEx(_hook);
         if (removed) _hook = IntPtr.Zero;

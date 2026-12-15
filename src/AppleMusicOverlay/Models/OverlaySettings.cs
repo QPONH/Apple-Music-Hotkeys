@@ -1,8 +1,11 @@
 namespace AppleMusicOverlay.Models;
 
-public sealed class OverlaySettings
+public sealed record OverlaySettings
 {
     public int SchemaVersion { get; set; } = 7;
+    public string LyricsPriority { get; set; } = "";
+    public int LyricsSidePadding { get; set; } = 6;
+    public int LyricsColumnGap { get; set; } = 4;
     public bool LyricsEnabled { get; set; }
     public double LyricsFontSize { get; set; } = 26;
     /// <summary>Base font size used by lyric translations, independently of the source lyric size.</summary>
@@ -47,6 +50,12 @@ public sealed class OverlaySettings
     public int RecoveryWaitSeconds { get; set; } = 2;
     public string RecoveryQueueMethod { get; set; } = "Keyboard";
     public string RecoverySongMethod { get; set; } = "Mouse";
+    private int _doubleClickMs = 120;
+    public int RecoveryDoubleClickMilliseconds
+    {
+        get => _doubleClickMs;
+        set => _doubleClickMs = Math.Clamp(value, 50, 1000);
+    }
     public int RecoveryQueueXPercent { get; set; } = 85;
     public int RecoveryQueueYPercent { get; set; } = 3;
     public int RecoverySongXPercent { get; set; } = 24;

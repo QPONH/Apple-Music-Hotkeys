@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AppSrc>../../src/AppleMusicOverlay</AppSrc>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Link production sources with an isolated AppPaths. Never read the user's configuration. -->
+    <Compile Include="$(AppSrc)/Models/*.cs" />
+    <Compile Include="$(AppSrc)/Services/LyricsService.Matching.cs" />
+    <Compile Include="$(AppSrc)/Services/CrashLog.cs;$(AppSrc)/Services/OverlaySettingsService.cs" />
+    <Compile Include="$(AppSrc)/Services/HotkeyParser.cs;$(AppSrc)/Services/KeyboardHotkeyBindingManager.cs" />
+    <Compile Include="$(AppSrc)/Services/SmtcMediaSessionService.cs;$(AppSrc)/Services/StartupPlaybackRecoveryService.cs" />
+    <Compile Include="$(AppSrc)/Services/LyricsService.cs;$(AppSrc)/Services/PlaylistCacheService.cs;$(AppSrc)/Services/AppleMusicWindowService.cs" />
+  </ItemGroup>
+</Project>

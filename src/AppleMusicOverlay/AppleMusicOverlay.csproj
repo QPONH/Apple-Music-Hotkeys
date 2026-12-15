@@ -11,12 +11,10 @@
     <RootNamespace>AppleMusicOverlay</RootNamespace>
     <AssemblyTitle>MusicFloat</AssemblyTitle>
     <Product>MusicFloat</Product>
-    <Version>14.77</Version>
-    <Description>Lightweight Windows music overlay powered by SMTC.</Description>
-    <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
+    <Version>14.84</Version>
+    <Description>Apple Music Hotkeys for Windows with floating lyrics and per-app volume control.</Description>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\MusicFloat.ico</ApplicationIcon>
-    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <!-- Lets Release builds for win-x64 succeed on non-Windows agents. Ignored by the Windows SDK. -->
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
   </PropertyGroup>
@@ -31,7 +29,6 @@
 
   <ItemGroup>
     <None Remove="Assets\MusicFloat.ico" />
-    <Content Include="Assets\MusicFloat.ico" CopyToOutputDirectory="PreserveNewest" />
     <!-- Embedded copy: the tray icon must exist even when the Assets folder is not
          deployed next to the executable (for example a single-file publish). -->
     <EmbeddedResource Include="Assets\MusicFloat.ico" LogicalName="AppleMusicOverlay.Assets.MusicFloat.ico" />

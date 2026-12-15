@@ -2,7 +2,6 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
-        xmlns:views="clr-namespace:AppleMusicOverlay.Views"
         Title="MusicFloat" Width="960" Height="660" MinWidth="780" MinHeight="540" ShowInTaskbar="True" WindowStyle="None" ResizeMode="CanResize" AllowsTransparency="True" Background="Transparent" FontFamily="Segoe UI Variable Display, Segoe UI" SnapsToDevicePixels="True" UseLayoutRounding="True" Closing="Window_Closing" PreviewMouseDown="MainWindow_PreviewMouseDown">
     <shell:WindowChrome.WindowChrome>
         <shell:WindowChrome CaptionHeight="0" ResizeBorderThickness="7" GlassFrameThickness="0" CornerRadius="16" UseAeroCaptionButtons="False" />
@@ -22,8 +21,6 @@
         <SolidColorBrush x:Key="TextMutedBrush" Color="#718096" />
         <SolidColorBrush x:Key="AccentBrush" Color="#5BA7B8" />
         <SolidColorBrush x:Key="AccentMutedBrush" Color="#234757" />
-        <SolidColorBrush x:Key="SuccessBrush" Color="#7DBE8C" />
-        <SolidColorBrush x:Key="DangerBrush" Color="#E06C75" />
 
         <Style x:Key="PageTitleStyle" TargetType="{x:Type TextBlock}">
             <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}" />
@@ -37,13 +34,6 @@
             <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}" />
             <Setter Property="FontFamily" Value="Segoe UI Variable Display, Segoe UI" />
             <Setter Property="FontSize" Value="16" />
-            <Setter Property="FontWeight" Value="SemiBold" />
-        </Style>
-
-        <Style x:Key="SettingTitleTextStyle" TargetType="{x:Type TextBlock}">
-            <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}" />
-            <Setter Property="FontFamily" Value="Segoe UI Variable Display, Segoe UI" />
-            <Setter Property="FontSize" Value="14" />
             <Setter Property="FontWeight" Value="SemiBold" />
         </Style>
 
@@ -146,12 +136,6 @@
             <Setter Property="Foreground" Value="#071216" />
             <Setter Property="Background" Value="{StaticResource AccentBrush}" />
             <Setter Property="BorderBrush" Value="#7FC0CB" />
-        </Style>
-
-        <Style x:Key="TransportButtonStyle" TargetType="{x:Type Button}" BasedOn="{StaticResource SecondaryButtonStyle}">
-            <Setter Property="Height" Value="40" />
-            <Setter Property="MinWidth" Value="0" />
-            <Setter Property="Padding" Value="0" />
         </Style>
 
         <Style x:Key="WindowButtonStyle" TargetType="{x:Type Button}">
@@ -428,91 +412,6 @@
             </Setter>
         </Style>
 
-        <Style x:Key="OverlaySettingToggleStyle"
-               TargetType="{x:Type CheckBox}"
-               BasedOn="{StaticResource {x:Type CheckBox}}">
-            <Setter Property="FontSize" Value="14" />
-            <Setter Property="FontWeight" Value="SemiBold" />
-        </Style>
-
-        <Style TargetType="{x:Type Slider}">
-            <Setter Property="Height" Value="34" />
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="{x:Type Slider}">
-                        <Grid Margin="2,0"
-                              ClipToBounds="False">
-                            <Track x:Name="PART_Track">
-                                <Track.DecreaseRepeatButton>
-                                    <RepeatButton IsTabStop="False"
-                                                  Command="{x:Static Slider.DecreaseLarge}"
-                                                  CommandTarget="{Binding RelativeSource={RelativeSource TemplatedParent}}">
-                                        <RepeatButton.Template>
-                                            <ControlTemplate TargetType="{x:Type RepeatButton}">
-                                                <Border Height="5"
-                                                        VerticalAlignment="Center"
-                                                        Background="{StaticResource AccentMutedBrush}"
-                                                        CornerRadius="3"
-                                                        Opacity="0.92" />
-                                            </ControlTemplate>
-                                        </RepeatButton.Template>
-                                    </RepeatButton>
-                                </Track.DecreaseRepeatButton>
-                                <Track.IncreaseRepeatButton>
-                                    <RepeatButton IsTabStop="False"
-                                                  Command="{x:Static Slider.IncreaseLarge}"
-                                                  CommandTarget="{Binding RelativeSource={RelativeSource TemplatedParent}}">
-                                        <RepeatButton.Template>
-                                            <ControlTemplate TargetType="{x:Type RepeatButton}">
-                                                <Border Height="5"
-                                                        VerticalAlignment="Center"
-                                                        Background="#182033"
-                                                        CornerRadius="3" />
-                                            </ControlTemplate>
-                                        </RepeatButton.Template>
-                                    </RepeatButton>
-                                </Track.IncreaseRepeatButton>
-                                <Track.Thumb>
-                                    <Thumb Width="24"
-                                           Height="24">
-                                        <Thumb.Template>
-                                            <ControlTemplate TargetType="{x:Type Thumb}">
-                                                <Border x:Name="ThumbRoot"
-                                                        Width="18"
-                                                        Height="18"
-                                                        HorizontalAlignment="Center"
-                                                        VerticalAlignment="Center"
-                                                        Background="{StaticResource SurfaceRaisedBrush}"
-                                                        BorderBrush="{StaticResource BorderFocusBrush}"
-                                                        BorderThickness="2"
-                                                        CornerRadius="9">
-                                                    <Border.Effect>
-                                                        <DropShadowEffect BlurRadius="9"
-                                                                          ShadowDepth="0"
-                                                                          Opacity="0.16"
-                                                                          Color="#5BA7B8" />
-                                                    </Border.Effect>
-                                                </Border>
-                                                <ControlTemplate.Triggers>
-                                                    <Trigger Property="IsMouseOver" Value="True">
-                                                        <Setter TargetName="ThumbRoot" Property="Background" Value="#223047" />
-                                                    </Trigger>
-                                                    <Trigger Property="IsDragging" Value="True">
-                                                        <Setter TargetName="ThumbRoot" Property="Background" Value="{StaticResource AccentMutedBrush}" />
-                                                        <Setter TargetName="ThumbRoot" Property="BorderBrush" Value="{StaticResource AccentBrush}" />
-                                                    </Trigger>
-                                                </ControlTemplate.Triggers>
-                                            </ControlTemplate>
-                                        </Thumb.Template>
-                                    </Thumb>
-                                </Track.Thumb>
-                            </Track>
-                        </Grid>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-
         <Style x:Key="RoundedScrollBarStyle" TargetType="{x:Type ScrollBar}">
             <Setter Property="Width" Value="10" />
             <Setter Property="Background" Value="Transparent" />
@@ -585,126 +484,12 @@
         <Style TargetType="{x:Type ScrollBar}" BasedOn="{StaticResource RoundedScrollBarStyle}" />
 
         <Style x:Key="PanelScrollViewerStyle" TargetType="{x:Type ScrollViewer}">
+            <EventSetter Event="PreviewMouseWheel" Handler="PageWheel"/>
+            <Setter Property="PanningRatio" Value="0.5"/>
             <Setter Property="Focusable" Value="False" />
             <Setter Property="FocusVisualStyle" Value="{x:Null}" />
             <Setter Property="VerticalScrollBarVisibility" Value="Auto" />
             <Setter Property="HorizontalScrollBarVisibility" Value="Disabled" />
-        </Style>
-
-        <Style x:Key="ExpandableNavigationCardStyle" TargetType="{x:Type views:ExpandableNavigationCard}">
-            <Setter Property="Width" Value="180" />
-            <Setter Property="Focusable" Value="False" />
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="{x:Type views:ExpandableNavigationCard}">
-                        <Border x:Name="PART_HeaderRoot"
-                                Padding="14,11"
-                                CornerRadius="10">
-                            <Border.Style>
-                                <Style TargetType="{x:Type Border}">
-                                    <Setter Property="Background" Value="Transparent" />
-                                    <Setter Property="BorderBrush" Value="Transparent" />
-                                    <Setter Property="BorderThickness" Value="1" />
-                                    <Style.Triggers>
-                                        <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType={x:Type TabItem}}}" Value="True">
-                                            <Setter Property="Background" Value="{StaticResource SurfaceControlBrush}" />
-                                        </DataTrigger>
-                                        <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType={x:Type TabItem}}}" Value="True">
-                                            <Setter Property="Background" Value="{StaticResource AccentMutedBrush}" />
-                                            <Setter Property="BorderBrush" Value="{StaticResource BorderFocusBrush}" />
-                                        </DataTrigger>
-                                        <DataTrigger Binding="{Binding IsKeyboardFocused, RelativeSource={RelativeSource AncestorType={x:Type TabItem}}}" Value="True">
-                                            <Setter Property="BorderBrush" Value="{StaticResource BorderFocusBrush}" />
-                                        </DataTrigger>
-                                    </Style.Triggers>
-                                </Style>
-                            </Border.Style>
-
-                            <StackPanel>
-                                <TextBlock Text="{TemplateBinding Header}"
-                                           FontSize="13"
-                                           FontWeight="SemiBold"
-                                           TextWrapping="Wrap">
-                                    <TextBlock.Style>
-                                        <Style TargetType="{x:Type TextBlock}">
-                                            <Setter Property="Foreground" Value="{StaticResource TextSecondaryBrush}" />
-                                            <Style.Triggers>
-                                                <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType={x:Type TabItem}}}" Value="True">
-                                                    <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}" />
-                                                </DataTrigger>
-                                                <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType={x:Type TabItem}}}" Value="True">
-                                                    <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}" />
-                                                </DataTrigger>
-                                            </Style.Triggers>
-                                        </Style>
-                                    </TextBlock.Style>
-                                </TextBlock>
-
-                                <Border x:Name="ExpansionHost"
-                                        Margin="0,10,0,0"
-                                        MaxHeight="0"
-                                        Visibility="Collapsed"
-                                        Opacity="0"
-                                        ClipToBounds="True"
-                                        RenderTransformOrigin="0.5,0">
-                                    <Border.RenderTransform>
-                                        <TransformGroup>
-                                            <ScaleTransform x:Name="ExpansionScale"
-                                                            ScaleX="1"
-                                                            ScaleY="0.92" />
-                                            <TranslateTransform x:Name="ExpansionTranslate"
-                                                                Y="-8" />
-                                        </TransformGroup>
-                                    </Border.RenderTransform>
-                                    <Grid x:Name="ExpansionContentHost">
-                                        <StackPanel x:Name="DefaultExpansionContent">
-                                            <StackPanel.Style>
-                                                <Style TargetType="{x:Type StackPanel}">
-                                                    <Setter Property="Visibility" Value="Collapsed" />
-                                                    <Style.Triggers>
-                                                        <DataTrigger Binding="{Binding Content, RelativeSource={RelativeSource TemplatedParent}}" Value="{x:Null}">
-                                                            <Setter Property="Visibility" Value="Visible" />
-                                                        </DataTrigger>
-                                                    </Style.Triggers>
-                                                </Style>
-                                            </StackPanel.Style>
-                                            <Border Height="1"
-                                                    Margin="0,0,0,10"
-                                                    Background="{StaticResource BorderFocusBrush}"
-                                                    Opacity="0.55" />
-                                            <TextBlock Text="{TemplateBinding ExpansionTitle}"
-                                                       Foreground="{StaticResource TextPrimaryBrush}"
-                                                       FontSize="12"
-                                                       FontWeight="SemiBold" />
-                                            <TextBlock Text="{TemplateBinding ExpansionMessage}"
-                                                       Margin="0,6,0,0"
-                                                       Foreground="{StaticResource TextSecondaryBrush}"
-                                                       FontSize="12"
-                                                       FontWeight="Normal"
-                                                       LineHeight="17"
-                                                       TextWrapping="Wrap" />
-                                        </StackPanel>
-
-                                        <ContentPresenter x:Name="ExpansionContentPresenter"
-                                                          Content="{TemplateBinding Content}">
-                                            <ContentPresenter.Style>
-                                                <Style TargetType="{x:Type ContentPresenter}">
-                                                    <Setter Property="Visibility" Value="Visible" />
-                                                    <Style.Triggers>
-                                                        <DataTrigger Binding="{Binding Content, RelativeSource={RelativeSource TemplatedParent}}" Value="{x:Null}">
-                                                            <Setter Property="Visibility" Value="Collapsed" />
-                                                        </DataTrigger>
-                                                    </Style.Triggers>
-                                                </Style>
-                                            </ContentPresenter.Style>
-                                        </ContentPresenter>
-                                    </Grid>
-                                </Border>
-                            </StackPanel>
-                        </Border>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
         </Style>
 
         <Style x:Key="NavigationTabControlStyle" TargetType="{x:Type TabControl}">
@@ -798,10 +583,24 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="{x:Type TabItem}">
-                        <ContentPresenter ContentSource="Header"
-                                          RecognizesAccessKey="True"
-                                          HorizontalAlignment="Stretch"
-                                          VerticalAlignment="Center" />
+                        <Border x:Name="HeaderBorder" Padding="14,11" CornerRadius="10"
+                                Background="Transparent" BorderThickness="1" BorderBrush="Transparent">
+                            <TextBlock Text="{TemplateBinding Header}" TextWrapping="Wrap"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="HeaderBorder" Property="Background" Value="{StaticResource SurfaceControlBrush}"/>
+                                <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="HeaderBorder" Property="Background" Value="{StaticResource AccentMutedBrush}"/>
+                                <Setter TargetName="HeaderBorder" Property="BorderBrush" Value="{StaticResource BorderFocusBrush}"/>
+                                <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="HeaderBorder" Property="BorderBrush" Value="{StaticResource BorderFocusBrush}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
@@ -849,11 +648,8 @@
                 </StackPanel>
             </Grid>
 
-            <TabControl x:Name="MainNavigationTabs" Grid.Row="1" Margin="22,8,22,22" Style="{StaticResource NavigationTabControlStyle}" PreviewKeyDown="NavigationTabs_PreviewKeyDown">
-                <TabItem>
-                    <TabItem.Header>
-                        <views:ExpandableNavigationCard Header="当前控制" Style="{StaticResource ExpandableNavigationCardStyle}" />
-                    </TabItem.Header>
+            <TabControl x:Name="MainNavigationTabs" SelectionChanged="CacheTabSelected" Grid.Row="1" Margin="22,8,22,22" Style="{StaticResource NavigationTabControlStyle}" PreviewKeyDown="NavigationTabs_PreviewKeyDown">
+                <TabItem Header="当前控制">
                     <ScrollViewer Style="{StaticResource PanelScrollViewerStyle}"
                                   CanContentScroll="False"
                                   PanningMode="VerticalOnly"
@@ -876,10 +672,21 @@
                                 <Border Style="{StaticResource CardStyle}" Margin="0,0,0,14">
                                     <StackPanel>
                                         <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                            <StackPanel><TextBlock Text="悬浮歌词" Style="{StaticResource SectionTitleStyle}"/><TextBlock Text="按语言切换横排/竖排,支持翻译、缓存和歌词重试。" Margin="0,5,20,0" Style="{StaticResource BodyTextStyle}" TextWrapping="Wrap"/></StackPanel>
+                                            <StackPanel><TextBlock Text="悬浮歌词" Style="{StaticResource SectionTitleStyle}"/><TextBlock Text="可选横排或竖排，支持翻译、离线缓存和重新查找。" Margin="0,5,20,0" Style="{StaticResource BodyTextStyle}" TextWrapping="Wrap"/></StackPanel>
                                             <CheckBox x:Name="LyricsEnabledCheckBox" Tag="LyricsEnabled" Grid.Column="1" Content="启用" VerticalAlignment="Center" Checked="BooleanSetting_Changed" Unchecked="BooleanSetting_Changed"/>
                                         </Grid>
                                         <StackPanel Margin="0,12,0,0">
+                                            <TextBlock Text="歌词来源" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,8"/>
+                                            <TextBlock TextWrapping="Wrap" Text="从左到右依次优先。选择来源后可上移或下移，选择「默认优先级」可恢复排序。lyrics.ovh 缺少版本信息，移到末位之前才会启用。" Style="{StaticResource BodyTextStyle}" Margin="0,0,0,8"/>
+                                            <StackPanel x:Name="PriorityPanel">
+                                                <TextBlock x:Name="PrioritySummary" TextWrapping="Wrap" Margin="0,0,0,8" Style="{StaticResource CaptionTextStyle}"/>
+                                                <WrapPanel Margin="0,0,0,10">
+                                                    <ComboBox x:Name="PrioritySource" SelectionChanged="PrioritySourceChanged" Width="184" Height="34" Margin="0,0,8,4" VerticalContentAlignment="Center"/>
+                                                    <Button x:Name="PriorityUp" Content="上移" Tag="-1" Click="ChangePriority" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,6,4"/>
+                                                    <Button x:Name="PriorityDown" Content="下移" Tag="1" Click="ChangePriority" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,6,4"/>
+                                                </WrapPanel>
+                                            </StackPanel>
+                                            <TextBlock x:Name="LyricsSourceText" TextWrapping="Wrap" Text="启用悬浮歌词后显示当前来源。" Style="{StaticResource CaptionTextStyle}" Margin="0,0,0,16"/>
                                             <TextBlock Text="基础显示" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,8"/>
                                             <UniformGrid Columns="3" VerticalAlignment="Center" Margin="0,0,0,4">
                                                 <Grid Margin="0,0,6,8" VerticalAlignment="Center">
@@ -901,64 +708,79 @@
                                                 </Grid>
                                             </UniformGrid>
 
-                                            <TextBlock Text="横排" Style="{StaticResource SectionTitleStyle}" Margin="0,4,0,8"/>
-                                            <UniformGrid Columns="2" VerticalAlignment="Center" Margin="0,0,0,4">
-                                                <Grid Margin="0,0,6,8" VerticalAlignment="Center">
-                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                                                    <TextBlock Text="对齐" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                                                    <ComboBox Grid.Column="1" x:Name="LyricsAlignmentBox" MinWidth="0" HorizontalAlignment="Stretch" Height="36" VerticalContentAlignment="Center" SelectedValuePath="Tag" SelectionChanged="LyricsSettings_Changed">
-                                                        <ComboBoxItem Content="左对齐" Tag="Left"/><ComboBoxItem Content="居中" Tag="Center"/><ComboBoxItem Content="右对齐" Tag="Right"/>
-                                                    </ComboBox>
-                                                </Grid>
-                                                <Grid Margin="0,0,6,8" VerticalAlignment="Center">
-                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                                                    <TextBlock Text="翻译布局" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                                                    <ComboBox Grid.Column="1" x:Name="LyricsHorizontalTranslationLayoutBox" MinWidth="0" HorizontalAlignment="Stretch" Height="36" VerticalContentAlignment="Center" SelectedValuePath="Tag" SelectionChanged="LyricsSettings_Changed" ToolTip="横排时翻译文字的位置与大小">
-                                                        <ComboBoxItem Content="右下小字" Tag="BottomRightSmall"/><ComboBoxItem Content="左侧大字" Tag="LeftLarge"/><ComboBoxItem Content="右侧大字" Tag="RightLarge"/><ComboBoxItem Content="交叉" Tag="Diagonal"/>
-                                                    </ComboBox>
-                                                </Grid>
-                                            </UniformGrid>
+                                            <StackPanel x:Name="HorizontalOptions">
+                                                <TextBlock Text="横排" Style="{StaticResource SectionTitleStyle}" Margin="0,4,0,8"/>
+                                                <UniformGrid Columns="2" VerticalAlignment="Center" Margin="0,0,0,4">
+                                                    <Grid Margin="0,0,6,8" VerticalAlignment="Center">
+                                                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                                        <TextBlock Text="对齐" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                                        <ComboBox Grid.Column="1" x:Name="LyricsAlignmentBox" MinWidth="0" HorizontalAlignment="Stretch" Height="36" VerticalContentAlignment="Center" SelectedValuePath="Tag" SelectionChanged="LyricsSettings_Changed">
+                                                            <ComboBoxItem Content="左对齐" Tag="Left"/><ComboBoxItem Content="居中" Tag="Center"/><ComboBoxItem Content="右对齐" Tag="Right"/>
+                                                        </ComboBox>
+                                                    </Grid>
+                                                    <Grid Margin="0,0,6,8" VerticalAlignment="Center">
+                                                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                                        <TextBlock Text="翻译布局" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                                        <ComboBox Grid.Column="1" x:Name="LyricsHorizontalTranslationLayoutBox" MinWidth="0" HorizontalAlignment="Stretch" Height="36" VerticalContentAlignment="Center" SelectedValuePath="Tag" SelectionChanged="LyricsSettings_Changed" ToolTip="横排时翻译文字的位置与大小">
+                                                            <ComboBoxItem Content="右下小字" Tag="BottomRightSmall"/><ComboBoxItem Content="左侧大字" Tag="LeftLarge"/><ComboBoxItem Content="右侧大字" Tag="RightLarge"/><ComboBoxItem Content="交叉" Tag="Diagonal"/>
+                                                        </ComboBox>
+                                                    </Grid>
+                                                </UniformGrid>
+                                            </StackPanel>
 
-                                            <TextBlock Text="竖排" Style="{StaticResource SectionTitleStyle}" Margin="0,4,0,8"/>
-                                            <UniformGrid Columns="3" VerticalAlignment="Center" Margin="0,0,0,4">
-                                                <Grid Margin="0,0,6,8" VerticalAlignment="Center">
-                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                                                    <TextBlock Text="竖排对齐" VerticalAlignment="Center" Margin="0,0,6,0" TextTrimming="CharacterEllipsis"/>
-                                                    <ComboBox Grid.Column="1" x:Name="LyricsVerticalAlignmentBox" MinWidth="0" HorizontalAlignment="Stretch" Height="36" VerticalContentAlignment="Center" SelectedValuePath="Tag" SelectionChanged="LyricsSettings_Changed">
-                                                        <ComboBoxItem Content="顶部" Tag="Top"/><ComboBoxItem Content="居中" Tag="Center"/><ComboBoxItem Content="底部" Tag="Bottom"/>
-                                                    </ComboBox>
+                                            <StackPanel x:Name="VerticalOptions">
+                                                <TextBlock Text="竖排" Style="{StaticResource SectionTitleStyle}" Margin="0,4,0,8"/>
+                                                <UniformGrid Columns="3" VerticalAlignment="Center" Margin="0,0,0,4">
+                                                    <Grid Margin="0,0,6,8" VerticalAlignment="Center">
+                                                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                                        <TextBlock Text="竖排对齐" VerticalAlignment="Center" Margin="0,0,6,0" TextTrimming="CharacterEllipsis"/>
+                                                        <ComboBox Grid.Column="1" x:Name="LyricsVerticalAlignmentBox" MinWidth="0" HorizontalAlignment="Stretch" Height="36" VerticalContentAlignment="Center" SelectedValuePath="Tag" SelectionChanged="LyricsSettings_Changed">
+                                                            <ComboBoxItem Content="顶部" Tag="Top"/><ComboBoxItem Content="居中" Tag="Center"/><ComboBoxItem Content="底部" Tag="Bottom"/>
+                                                        </ComboBox>
+                                                    </Grid>
+                                                    <Grid Margin="0,0,6,8" VerticalAlignment="Center">
+                                                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                                        <TextBlock Text="靠边" VerticalAlignment="Center" Margin="0,0,6,0" ToolTip="竖排模式下把歌词靠到窗口最左或最右"/>
+                                                        <ComboBox Grid.Column="1" x:Name="LyricsVerticalAnchorBox" MinWidth="0" HorizontalAlignment="Stretch" Height="36" VerticalContentAlignment="Center" SelectedValuePath="Tag" SelectionChanged="LyricsSettings_Changed" ToolTip="竖排模式下把歌词靠到窗口最左或最右">
+                                                            <ComboBoxItem Content="最左" Tag="Left"/><ComboBoxItem Content="居中" Tag="Center"/><ComboBoxItem Content="最右" Tag="Right"/>
+                                                        </ComboBox>
+                                                    </Grid>
+                                                    <Grid Margin="0,0,6,8" VerticalAlignment="Center">
+                                                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                                        <TextBlock Text="翻译布局" VerticalAlignment="Center" Margin="0,0,6,0" TextTrimming="CharacterEllipsis"/>
+                                                        <ComboBox Grid.Column="1" x:Name="LyricsVerticalTranslationLayoutBox" MinWidth="0" HorizontalAlignment="Stretch" Height="36" VerticalContentAlignment="Center" SelectedValuePath="Tag" SelectionChanged="LyricsSettings_Changed" ToolTip="竖排靠右时选择翻译位置">
+                                                            <ComboBoxItem Content="下方小字" Tag="BottomSmall"/><ComboBoxItem Content="左侧竖翻译" Tag="LeftVertical"/><ComboBoxItem Content="右侧竖翻译" Tag="RightVertical"/>
+                                                        </ComboBox>
+                                                    </Grid>
+                                                </UniformGrid>
+                                                <UniformGrid Columns="2" VerticalAlignment="Center" Margin="0,0,0,4">
+                                                    <Grid Margin="0,0,6,8" VerticalAlignment="Center">
+                                                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                                        <TextBlock Text="单词竖排" VerticalAlignment="Center" Margin="0,0,6,0" ToolTip="单词类文字的竖排布局" TextTrimming="CharacterEllipsis"/>
+                                                        <ComboBox Grid.Column="1" x:Name="LyricsWordVerticalLayoutBox" MinWidth="0" HorizontalAlignment="Stretch" Height="36" VerticalContentAlignment="Center" SelectedValuePath="Tag" SelectionChanged="LyricsSettings_Changed" ToolTip="整句顺时针旋转 90°，或按单词排列">
+                                                            <ComboBoxItem Content="顺时针旋转 90°" Tag="Rotate90" ToolTip="整句顺时针转向，字母底部朝左，从上往下读"/>
+                                                            <ComboBoxItem Content="右上当前,后句下方" Tag="RightStacked"/><ComboBoxItem Content="左上当前,后句右下" Tag="Diagonal"/><ComboBoxItem Content="靠右竖排" Tag="RightAligned"/>
+                                                        </ComboBox>
+                                                    </Grid>
+                                                    <Grid Margin="0,0,6,8" VerticalAlignment="Center">
+                                                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                                        <TextBlock Text="非单词竖排" VerticalAlignment="Center" Margin="0,0,6,0" ToolTip="中文、日文等文字的竖排布局" TextTrimming="CharacterEllipsis"/>
+                                                        <ComboBox Grid.Column="1" x:Name="LyricsNonWordVerticalLayoutBox" MinWidth="0" HorizontalAlignment="Stretch" Height="36" VerticalContentAlignment="Center" SelectedValuePath="Tag" SelectionChanged="LyricsSettings_Changed" ToolTip="中文、日文等文字可选择上下排列、对角排列或固定靠右的竖排">
+                                                            <ComboBoxItem Content="右上当前,后句下方" Tag="RightStacked"/><ComboBoxItem Content="左上当前,后句右下" Tag="Diagonal"/><ComboBoxItem Content="靠右竖排" Tag="RightAligned"/>
+                                                        </ComboBox>
+                                                    </Grid>
+                                                </UniformGrid>
+                                                <Grid Margin="0,4,0,10">
+                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="52"/></Grid.ColumnDefinitions>
+                                                    <Grid.RowDefinitions><RowDefinition Height="32"/><RowDefinition Height="32"/></Grid.RowDefinitions>
+                                                    <TextBlock Text="左右留白" VerticalAlignment="Center"/>
+                                                    <Slider Grid.Column="1" x:Name="SidePaddingSlider" Minimum="0" Maximum="36" TickFrequency="1" IsSnapToTickEnabled="True" VerticalAlignment="Center" Margin="12,0" ValueChanged="LyricsSpacingChanged"/>
+                                                    <TextBlock Grid.Column="2" Text="{Binding ElementName=SidePaddingSlider,Path=Value,StringFormat={}{0:0} px}" VerticalAlignment="Center"/>
+                                                    <TextBlock Grid.Row="1" Text="左右列间距" VerticalAlignment="Center"/>
+                                                    <Slider Grid.Row="1" Grid.Column="1" x:Name="ColumnGapSlider" Minimum="0" Maximum="40" TickFrequency="1" IsSnapToTickEnabled="True" VerticalAlignment="Center" Margin="12,0" ValueChanged="LyricsSpacingChanged" ToolTip="调整左上当前句与右下后句的水平间距，也适用于左右竖排翻译。点击应用生效。"/>
+                                                    <TextBlock Grid.Row="1" Grid.Column="2" Text="{Binding ElementName=ColumnGapSlider,Path=Value,StringFormat={}{0:0} px}" VerticalAlignment="Center"/>
                                                 </Grid>
-                                                <Grid Margin="0,0,6,8" VerticalAlignment="Center">
-                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                                                    <TextBlock Text="靠边" VerticalAlignment="Center" Margin="0,0,6,0" ToolTip="竖排模式下把歌词靠到窗口最左或最右"/>
-                                                    <ComboBox Grid.Column="1" x:Name="LyricsVerticalAnchorBox" MinWidth="0" HorizontalAlignment="Stretch" Height="36" VerticalContentAlignment="Center" SelectedValuePath="Tag" SelectionChanged="LyricsSettings_Changed" ToolTip="竖排模式下把歌词靠到窗口最左或最右">
-                                                        <ComboBoxItem Content="最左" Tag="Left"/><ComboBoxItem Content="居中" Tag="Center"/><ComboBoxItem Content="最右" Tag="Right"/>
-                                                    </ComboBox>
-                                                </Grid>
-                                                <Grid Margin="0,0,6,8" VerticalAlignment="Center">
-                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                                                    <TextBlock Text="翻译布局" VerticalAlignment="Center" Margin="0,0,6,0" TextTrimming="CharacterEllipsis"/>
-                                                    <ComboBox Grid.Column="1" x:Name="LyricsVerticalTranslationLayoutBox" MinWidth="0" HorizontalAlignment="Stretch" Height="36" VerticalContentAlignment="Center" SelectedValuePath="Tag" SelectionChanged="LyricsSettings_Changed" ToolTip="竖排靠右时选择翻译位置">
-                                                        <ComboBoxItem Content="下方小字" Tag="BottomSmall"/><ComboBoxItem Content="左侧竖翻译" Tag="LeftVertical"/><ComboBoxItem Content="右侧竖翻译" Tag="RightVertical"/>
-                                                    </ComboBox>
-                                                </Grid>
-                                            </UniformGrid>
-                                            <UniformGrid Columns="2" VerticalAlignment="Center" Margin="0,0,0,4">
-                                                <Grid Margin="0,0,6,8" VerticalAlignment="Center">
-                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                                                    <TextBlock Text="单词竖排" VerticalAlignment="Center" Margin="0,0,6,0" ToolTip="单词类文字的竖排布局" TextTrimming="CharacterEllipsis"/>
-                                                    <ComboBox Grid.Column="1" x:Name="LyricsWordVerticalLayoutBox" MinWidth="0" HorizontalAlignment="Stretch" Height="36" VerticalContentAlignment="Center" SelectedValuePath="Tag" SelectionChanged="LyricsSettings_Changed" ToolTip="单词类文字可选择上下排列、对角排列或固定靠右的竖排">
-                                                        <ComboBoxItem Content="右上当前,后句下方" Tag="RightStacked"/><ComboBoxItem Content="左上当前,后句右下" Tag="Diagonal"/><ComboBoxItem Content="靠右竖排" Tag="RightAligned"/>
-                                                    </ComboBox>
-                                                </Grid>
-                                                <Grid Margin="0,0,6,8" VerticalAlignment="Center">
-                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                                                    <TextBlock Text="非单词竖排" VerticalAlignment="Center" Margin="0,0,6,0" ToolTip="中文、日文等文字的竖排布局" TextTrimming="CharacterEllipsis"/>
-                                                    <ComboBox Grid.Column="1" x:Name="LyricsNonWordVerticalLayoutBox" MinWidth="0" HorizontalAlignment="Stretch" Height="36" VerticalContentAlignment="Center" SelectedValuePath="Tag" SelectionChanged="LyricsSettings_Changed" ToolTip="中文、日文等文字可选择上下排列、对角排列或固定靠右的竖排">
-                                                        <ComboBoxItem Content="右上当前,后句下方" Tag="RightStacked"/><ComboBoxItem Content="左上当前,后句右下" Tag="Diagonal"/><ComboBoxItem Content="靠右竖排" Tag="RightAligned"/>
-                                                    </ComboBox>
-                                                </Grid>
-                                            </UniformGrid>
+                                            </StackPanel>
 
                                             <TextBlock Text="下一句与翻译" Style="{StaticResource SectionTitleStyle}" Margin="0,4,0,8"/>
                                             <UniformGrid Columns="2" VerticalAlignment="Center" Margin="0,0,0,4">
@@ -998,12 +820,12 @@
                                                 <CheckBox x:Name="LyricsBackgroundCheckBox" Content="半透明背景" Margin="0,0,8,8" VerticalAlignment="Center" Checked="LyricsSettings_Changed" Unchecked="LyricsSettings_Changed"/>
                                             </WrapPanel>
                                         </StackPanel>
-                                        <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
-                                            <Button x:Name="LyricsRetryButton" Content="重新查找歌词" Width="140" Height="36" Style="{StaticResource SecondaryButtonStyle}" Click="LyricsRetry_Click" ToolTip="歌曲有歌词却显示未识别时，可手动重新查找；连接异常会自动重试最多三次，总时限约15秒。"/>
+                                        <WrapPanel Margin="0,8,0,0">
+                                            <Button x:Name="LyricsRetryButton" Content="重新查找歌词" Width="140" Height="36" Style="{StaticResource SecondaryButtonStyle}" Click="LyricsRetry_Click" ToolTip="歌曲有歌词却显示未识别时，可手动重新查找；连接异常时会自动重试。"/>
                                             <Button x:Name="LyricsCacheClearButton" Content="清除歌词缓存" Width="140" Height="36" Margin="10,0,0,0" Style="{StaticResource SecondaryButtonStyle}" Click="ClearLyricsCache_Click" ToolTip="删除已保存的歌词缓存（lyrics-cache.json）并重新查找当前歌曲；用于之前匹配错误（例如被当成纯音乐）的曲目。"/>
-                                            <Button x:Name="LyricsBlockButton" Content="歌词不对" Width="120" Height="36" Margin="10,0,0,0" Style="{StaticResource SecondaryButtonStyle}" Click="BlockWrongLyrics_Click" ToolTip="当前这首歌匹配到的歌词是错的（例如纯音乐配了别人的歌词）时点这里：这首歌以后不再显示歌词。"/>
+                                            <Button x:Name="LyricsBlockButton" Content="歌词不对" Width="120" Height="36" Margin="10,0,0,0" Style="{StaticResource SecondaryButtonStyle}" Click="BlockWrongLyrics_Click" ToolTip="排除这首歌当前的歌词来源，并尝试其他来源。"/>
                                             <Button x:Name="LyricsBlockClearButton" Content="撤销标记" Width="120" Height="36" Margin="10,0,0,0" Style="{StaticResource SecondaryButtonStyle}" Click="ClearBlockedLyrics_Click" ToolTip="清除所有「歌词不对」的标记，让这些歌恢复正常查找。"/>
-                                        </StackPanel>
+                                        </WrapPanel>
                                         <TextBlock x:Name="LyricsBlockStatusText" Text="" Margin="0,8,0,0" TextWrapping="Wrap" Style="{StaticResource CaptionTextStyle}"/>
                                     </StackPanel>
                                 </Border>
@@ -1018,15 +840,12 @@
                     </ScrollViewer>
                 </TabItem>
 
-                <TabItem>
-                    <TabItem.Header>
-                        <views:ExpandableNavigationCard Header="快捷键" Style="{StaticResource ExpandableNavigationCardStyle}" />
-                    </TabItem.Header>
+                <TabItem Header="快捷键">
                     <ScrollViewer Style="{StaticResource PanelScrollViewerStyle}">
                         <Grid Style="{StaticResource FadePageStyle}">
                             <StackPanel>
                                 <TextBlock Text="全局快捷键" Style="{StaticResource PageTitleStyle}" />
-                                <TextBlock Text="点击输入框后直接按下组合键。松开按键后自动注册并保存。" Margin="0,5,0,16" Style="{StaticResource BodyTextStyle}" />
+                                <TextBlock Text="点击输入框后按下组合键，按 Esc 取消录入。点击“应用”后注册并保存。" Margin="0,5,0,16" Style="{StaticResource BodyTextStyle}" />
                                 <Border Style="{StaticResource CardStyle}">
                                     <Grid>
                                         <Grid.RowDefinitions>
@@ -1044,17 +863,14 @@
                                     </Grid>
                                 </Border>
                                 <Border Margin="0,14,0,0" Style="{StaticResource StatusPillStyle}">
-                                    <TextBlock x:Name="ShortcutStatusText" Text="点击任意快捷键输入框开始设置。" Foreground="{StaticResource TextSecondaryBrush}" />
+                                    <TextBlock Text="{Binding StatusText}" TextWrapping="Wrap" Foreground="{StaticResource TextSecondaryBrush}" />
                                 </Border>
                             </StackPanel>
                         </Grid>
                     </ScrollViewer>
                 </TabItem>
 
-                <TabItem>
-                    <TabItem.Header>
-                        <views:ExpandableNavigationCard Header="通用设置" Style="{StaticResource ExpandableNavigationCardStyle}" />
-                    </TabItem.Header>
+                <TabItem Header="通用设置">
                     <ScrollViewer Style="{StaticResource PanelScrollViewerStyle}">
                         <Grid Style="{StaticResource FadePageStyle}">
                             <StackPanel>
@@ -1081,66 +897,60 @@
                                                 <StackPanel><TextBlock Text="开机自动播放" Style="{StaticResource SectionTitleStyle}"/><TextBlock Text="启动后检测 Apple Music；打开队列与播放第一首可分别选择快捷键或鼠标方式。快捷键方式依赖 Apple Music 当前界面的键盘焦点与 Tab 顺序。" Margin="0,5,20,0" Style="{StaticResource BodyTextStyle}"/></StackPanel>
                                                 <CheckBox x:Name="StartupPlaybackRecoveryCheckBox" Tag="StartupPlaybackRecovery" Grid.Column="1" Content="启用" VerticalAlignment="Center" Checked="BooleanSetting_Changed" Unchecked="BooleanSetting_Changed"/>
                                             </Grid>
-                                            <Grid Margin="0,12,0,0">
-                                                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="220"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="220"/></Grid.ColumnDefinitions>
-                                                <TextBlock Text="打开队列方式" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                                                <ComboBox x:Name="RecoveryQueueMethodBox" Grid.Column="1" SelectedValuePath="Tag" SelectionChanged="RecoveryMethod_Changed" Height="30">
-                                                    <ComboBoxItem Content="快捷键（Alt，L，Q）" Tag="Keyboard"/>
-                                                    <ComboBoxItem Content="鼠标点击队列按钮" Tag="Mouse"/>
-                                                </ComboBox>
-                                                <TextBlock Grid.Column="2" Text="播放第一首方式" VerticalAlignment="Center" Margin="16,0,8,0"/>
-                                                <ComboBox x:Name="RecoverySongMethodBox" Grid.Column="3" SelectedValuePath="Tag" SelectionChanged="RecoveryMethod_Changed" Height="30">
-                                                    <ComboBoxItem Content="键盘（31 次 Tab + Enter）" Tag="Keyboard"/>
-                                                    <ComboBoxItem Content="鼠标双击第一首" Tag="Mouse"/>
-                                                </ComboBox>
-                                            </Grid>
-                                            <StackPanel Orientation="Horizontal" Margin="0,10,0,0" VerticalAlignment="Center">
-                                                <TextBlock Text="执行前等待" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                                                <TextBox x:Name="RecoveryWaitSecondsBox" Width="72" Height="34" Padding="6,0" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" TextChanged="LyricsNumberBox_TextChanged" LostFocus="RecoveryWaitSeconds_LostFocus"/>
-                                                <TextBlock Text="秒（检测到 Apple Music 后再执行）" VerticalAlignment="Center" Margin="8,0,0,0" Style="{StaticResource CaptionTextStyle}"/>
-                                            </StackPanel>
+                                            <WrapPanel>
+                                                <StackPanel Orientation="Horizontal" Margin="0,12,16,0">
+                                                    <TextBlock Text="打开队列方式" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                                    <ComboBox x:Name="RecoveryQueueMethodBox" Width="200" SelectedValuePath="Tag" SelectionChanged="RecoveryMethod_Changed" Height="34">
+                                                        <ComboBoxItem Content="快捷键（Alt，L，Q）" Tag="Keyboard"/>
+                                                        <ComboBoxItem Content="鼠标点击队列按钮" Tag="Mouse"/>
+                                                    </ComboBox>
+                                                </StackPanel>
+                                                <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+                                                    <TextBlock Text="播放第一首方式" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                                    <ComboBox x:Name="RecoverySongMethodBox" Width="220" SelectedValuePath="Tag" SelectionChanged="RecoveryMethod_Changed" Height="34">
+                                                        <ComboBoxItem Content="键盘（31 次 Tab + Enter）" Tag="Keyboard"/>
+                                                        <ComboBoxItem Content="鼠标双击第一首" Tag="Mouse"/>
+                                                    </ComboBox>
+                                                </StackPanel>
+                                            </WrapPanel>
+                                            <WrapPanel>
+                                                <StackPanel Orientation="Horizontal" Margin="0,10,24,0">
+                                                    <TextBlock Text="执行前等待" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                                    <TextBox x:Name="RecoveryWaitSecondsBox" Width="72" Height="34" Padding="6,0" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" TextChanged="RecoveryNumber_Changed" LostFocus="RecoveryNumber_LostFocus"/>
+                                                    <TextBlock Text="秒（0–600）" VerticalAlignment="Center" Margin="8,0,0,0" Style="{StaticResource CaptionTextStyle}"/>
+                                                </StackPanel>
+                                                <StackPanel Orientation="Horizontal" Margin="0,10,0,0" x:Name="RecoveryDoubleClickPanel"
+                                                            ToolTip="仅用于鼠标双击第一首。间隔超过 Windows 的双击时间时，可能被识别为两次单击。">
+                                                    <TextBlock Text="第一首双击间隔" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                                    <TextBox x:Name="RecoveryDoubleClickBox" Width="72" Height="34" Padding="6,0" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" TextChanged="RecoveryNumber_Changed" LostFocus="RecoveryNumber_LostFocus"/>
+                                                    <TextBlock Text="毫秒（50–1000）" VerticalAlignment="Center" Margin="8,0,0,0" Style="{StaticResource CaptionTextStyle}"/>
+                                                </StackPanel>
+                                            </WrapPanel>
                                             <WrapPanel Margin="0,12,0,0" VerticalAlignment="Center">
-                                                <StackPanel Orientation="Horizontal" Margin="0,0,12,8" VerticalAlignment="Center"><TextBlock Text="队列按钮 X%" VerticalAlignment="Center" Margin="0,0,6,0"/><TextBox x:Name="RecoveryQueueXBox" Width="64" Height="38" Padding="4,0" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" IsReadOnly="False" IsEnabled="True" Focusable="True" KeyboardNavigation.IsTabStop="True" TextChanged="LyricsNumberBox_TextChanged" LostFocus="RecoveryCoordinates_LostFocus"/></StackPanel>
-                                                <StackPanel Orientation="Horizontal" Margin="0,0,12,8" VerticalAlignment="Center"><TextBlock Text="Y%" VerticalAlignment="Center" Margin="0,0,6,0"/><TextBox x:Name="RecoveryQueueYBox" Width="64" Height="38" Padding="4,0" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" IsReadOnly="False" IsEnabled="True" Focusable="True" KeyboardNavigation.IsTabStop="True" TextChanged="LyricsNumberBox_TextChanged" LostFocus="RecoveryCoordinates_LostFocus"/></StackPanel>
-                                                <StackPanel Orientation="Horizontal" Margin="0,0,12,8" VerticalAlignment="Center"><TextBlock Text="第一首 X%" VerticalAlignment="Center" Margin="0,0,6,0"/><TextBox x:Name="RecoverySongXBox" Width="64" Height="38" Padding="4,0" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" IsReadOnly="False" IsEnabled="True" Focusable="True" KeyboardNavigation.IsTabStop="True" TextChanged="LyricsNumberBox_TextChanged" LostFocus="RecoveryCoordinates_LostFocus"/></StackPanel>
-                                                <StackPanel Orientation="Horizontal" Margin="0,0,12,8" VerticalAlignment="Center"><TextBlock Text="Y%" VerticalAlignment="Center" Margin="0,0,6,0"/><TextBox x:Name="RecoverySongYBox" Width="64" Height="38" Padding="4,0" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" IsReadOnly="False" IsEnabled="True" Focusable="True" KeyboardNavigation.IsTabStop="True" TextChanged="LyricsNumberBox_TextChanged" LostFocus="RecoveryCoordinates_LostFocus"/></StackPanel>
+                                                <StackPanel Orientation="Horizontal" Margin="0,0,12,8" VerticalAlignment="Center"><TextBlock Text="队列按钮 X%" VerticalAlignment="Center" Margin="0,0,6,0"/><TextBox x:Name="RecoveryQueueXBox" Width="64" Height="38" Padding="4,0" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" TextChanged="RecoveryNumber_Changed" LostFocus="RecoveryNumber_LostFocus"/></StackPanel>
+                                                <StackPanel Orientation="Horizontal" Margin="0,0,12,8" VerticalAlignment="Center"><TextBlock Text="Y%" VerticalAlignment="Center" Margin="0,0,6,0"/><TextBox x:Name="RecoveryQueueYBox" Width="64" Height="38" Padding="4,0" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" TextChanged="RecoveryNumber_Changed" LostFocus="RecoveryNumber_LostFocus"/></StackPanel>
+                                                <StackPanel Orientation="Horizontal" Margin="0,0,12,8" VerticalAlignment="Center"><TextBlock Text="第一首 X%" VerticalAlignment="Center" Margin="0,0,6,0"/><TextBox x:Name="RecoverySongXBox" Width="64" Height="38" Padding="4,0" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" TextChanged="RecoveryNumber_Changed" LostFocus="RecoveryNumber_LostFocus"/></StackPanel>
+                                                <StackPanel Orientation="Horizontal" Margin="0,0,12,8" VerticalAlignment="Center"><TextBlock Text="Y%" VerticalAlignment="Center" Margin="0,0,6,0"/><TextBox x:Name="RecoverySongYBox" Width="64" Height="38" Padding="4,0" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" TextChanged="RecoveryNumber_Changed" LostFocus="RecoveryNumber_LostFocus"/></StackPanel>
                                             </WrapPanel>
                                             <WrapPanel Margin="0,8,0,0">
                                                 <Button Content="捕获队列按钮位置" Click="CaptureQueuePosition_Click" Margin="0,0,8,0" Padding="10,5"/>
                                                 <Button Content="捕获第一首歌曲位置" Click="CaptureSongPosition_Click" Margin="0,0,8,0" Padding="10,5"/>
                                                 <Button Content="检查（运行一次）" Click="TestStartupPlaybackRecovery_Click" Padding="10,5"/>
-                                                <Button Content="停止后台检测" Click="CancelStartupPlaybackRecovery_Click" Margin="8,0,0,0" Padding="10,5"/>
+                                                <Button Content="停止检测或检查" Click="CancelStartupPlaybackRecovery_Click" Margin="8,0,0,0" Padding="10,5"/>
                                             </WrapPanel>
-                                            <TextBlock Text="鼠标方式需要先校准对应位置；快捷键方式不使用该步骤的坐标。后台检测最多等待约 2 分钟，可随时停止；检查按钮运行一次流程。" Margin="0,8,0,0" Style="{StaticResource CaptionTextStyle}"/>
+                                            <TextBlock Text="检测到 Apple Music 后再等待指定秒数。鼠标方式请先捕获对应位置。“检查”会按当前输入运行一次，测试时请勿操作鼠标和键盘。" Margin="0,8,0,0" Style="{StaticResource CaptionTextStyle}"/>
                                         </StackPanel>
                                     </StackPanel>
                                 </Border>
-                                <Border Style="{StaticResource CardStyle}" Margin="0,0,0,14">
-                                    <Grid>
-                                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                        <StackPanel>
-                                            <TextBlock Text="任务栏图标" Style="{StaticResource SectionTitleStyle}"/>
-                                            <TextBlock Text="图标丢失（例如资源管理器重启、登录时任务栏尚未就绪）时会自动重新注册；也可以在这里手动补一次。Windows 10/11 默认把新图标收进“显示隐藏的图标”区域。" Margin="0,5,20,0" Style="{StaticResource BodyTextStyle}"/>
-                                        </StackPanel>
-                                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                            <Button Content="重新注册图标" Width="124" Style="{StaticResource SecondaryButtonStyle}" Click="ReRegisterTrayIcon_Click"/>
-                                            <Button Content="任务栏图标设置" Width="124" Margin="0,8,0,0" Style="{StaticResource SecondaryButtonStyle}" Click="OpenTaskbarSettings_Click" ToolTip="打开 Windows 的“选择哪些图标显示在任务栏上”，把 MusicFloat 切换为显示"/>
-                                            <TextBlock x:Name="TrayStatusText" Text="正在检测…" Margin="0,6,0,0" MaxWidth="300" TextWrapping="Wrap" TextAlignment="Center" Style="{StaticResource CaptionTextStyle}"/>
-                                        </StackPanel>
-                                    </Grid>
-                                </Border>
                                 <Border Style="{StaticResource CardStyle}">
-                                    <StackPanel><TextBlock Text="关于此版本" Style="{StaticResource SectionTitleStyle}"/><TextBlock x:Name="VersionText" Text="v14.25" Margin="0,5,0,0" Style="{StaticResource CaptionTextStyle}"/><TextBlock Text="MusicFloat 的 Apple Music Hotkeys 二次修改版。保留原项目 GPL-3.0-only 许可证及项目资源；移除游戏手柄、网易云音乐、收藏和运行时浮窗功能。" Margin="0,5,0,0" Style="{StaticResource BodyTextStyle}"/><TextBlock Text="Apple Music 播放控制：Windows SMTC  ·  应用音量：Windows Core Audio / NAudio" Margin="0,10,0,0" Style="{StaticResource CaptionTextStyle}"/></StackPanel>
+                                    <StackPanel><TextBlock Text="关于此版本" Style="{StaticResource SectionTitleStyle}"/><TextBlock x:Name="VersionText" Text="" Margin="0,5,0,0" Style="{StaticResource CaptionTextStyle}"/><TextBlock Text="MusicFloat 的 Apple Music Hotkeys 二次修改版。保留原项目 GPL-3.0-only 许可证及项目资源；移除游戏手柄、网易云播放器联动、收藏和原版歌曲信息浮窗。" Margin="0,5,0,0" Style="{StaticResource BodyTextStyle}"/><TextBlock Text="Apple Music 播放控制：Windows SMTC  ·  应用音量：Windows Core Audio / NAudio" Margin="0,10,0,0" Style="{StaticResource CaptionTextStyle}"/></StackPanel>
                                 </Border>
                             </StackPanel>
                         </Grid>
                     </ScrollViewer>
                 </TabItem>
 
-                <TabItem>
-                    <TabItem.Header>
-                        <views:ExpandableNavigationCard Header="歌词缓存" Style="{StaticResource ExpandableNavigationCardStyle}" />
-                    </TabItem.Header>
+                <TabItem Header="歌词缓存" x:Name="CacheTab">
                     <ScrollViewer Style="{StaticResource PanelScrollViewerStyle}">
                         <Grid Style="{StaticResource FadePageStyle}">
                             <StackPanel>
@@ -1153,7 +963,7 @@
                                         <TextBox x:Name="PlaylistInputBox" Height="120" Padding="8,6" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Top" ToolTip="每行一首：歌名 - 艺人（也支持「歌名 | 艺人」或制表符分隔）；也可以直接粘贴 Apple Music 歌单/专辑链接，支持多个链接。" />
                                         <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
                                             <Button x:Name="PlaylistScanButton" Content="扫描歌单" Width="120" Height="36" Style="{StaticResource SecondaryButtonStyle}" Click="PlaylistScan_Click" ToolTip="解析上面的链接或文字，列出歌曲清单。" />
-                                            <Button x:Name="PlaylistMusicScanButton" Content="从 Apple Music 读取" Width="150" Height="36" Margin="10,0,0,0" Style="{StaticResource SecondaryButtonStyle}" Click="PlaylistMusicScan_Click" ToolTip="直接读取 Apple Music 窗口里当前打开的播放列表（会滚动列表并自动回到顶部），不受 300 首限制。" />
+                                            <Button x:Name="PlaylistMusicScanButton" Content="从 Apple Music 读取" Width="150" Height="36" Margin="10,0,0,0" Style="{StaticResource SecondaryButtonStyle}" Click="PlaylistMusicScan_Click" ToolTip="直接读取 Apple Music 窗口里当前打开的播放列表（会滚动列表并自动回到顶部），读取结果受当前窗口布局和列表加载情况影响。" />
                                             <Button x:Name="PlaylistDownloadButton" Content="下载全部歌词" Width="140" Height="36" Margin="10,0,0,0" Style="{StaticResource SecondaryButtonStyle}" Click="PlaylistDownload_Click" ToolTip="为清单里还没有缓存的歌曲逐首查询歌词并保存到本地缓存（已缓存的会跳过）。" />
                                             <Button x:Name="PlaylistPruneButton" Content="清理歌单外缓存" Width="140" Height="36" Margin="10,0,0,0" Style="{StaticResource SecondaryButtonStyle}" Click="PlaylistPrune_Click" ToolTip="删除不在当前清单内的已缓存歌词。" />
                                         </StackPanel>
@@ -1163,7 +973,7 @@
                                 <Border Style="{StaticResource CardStyle}" Margin="0,0,0,14">
                                     <StackPanel>
                                         <TextBlock Text="不再显示歌词的歌" Style="{StaticResource SectionTitleStyle}" />
-                                        <TextBlock Text="这些歌的所有歌词来源都被排除了，不会再显示歌词。点右侧按钮查看列表，可在列表里逐首恢复。" Margin="0,5,0,10" TextWrapping="Wrap" Style="{StaticResource BodyTextStyle}" />
+                                        <TextBlock Text="查看已排除的来源。排除全部来源的歌曲将不再显示歌词，可在列表里逐首恢复。" Margin="0,5,0,10" TextWrapping="Wrap" Style="{StaticResource BodyTextStyle}" />
                                         <StackPanel Orientation="Horizontal">
                                             <Button x:Name="ShowSuppressedButton" Content="查看列表" Width="140" Height="36" Style="{StaticResource SecondaryButtonStyle}" Click="ShowSuppressed_Click" />
                                             <TextBlock x:Name="SuppressedCountText" Text="（暂无）" VerticalAlignment="Center" Margin="12,0,0,0" Style="{StaticResource CaptionTextStyle}" />

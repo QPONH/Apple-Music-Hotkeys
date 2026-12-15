@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Globalization;
 using System.IO;
 using System.Text;
 
@@ -15,8 +14,6 @@ namespace AppleMusicOverlay.Services;
 /// </summary>
 public sealed class AppleMusicWindowService
 {
-    private const string WindowName = "Apple Music";
-
     /// <summary>
     /// Opens the Music window's playlist and walks it to the end by scrolling, then returns the list
     /// to the top. Scrolling is visible, so the caller should tell the user first.
@@ -140,8 +137,14 @@ public sealed class AppleMusicWindowService
 
         $seen = New-Object 'System.Collections.Generic.HashSet[string]'
         $noScroll = [System.Windows.Automation.ScrollPattern]::NoScroll
+        $noMove = [System.Windows.Automation.ScrollAmount]::NoAmount
         $idle = 0
-        $percent = 0
+        if ($scroll -and $scroll.Current.VerticalScrollPercent -gt 0) {
+            try {
+                $scroll.SetScrollPercent($noScroll, 0)
+                Start-Sleep -Milliseconds 420
+            } catch { }
+        }
         for ($round = 0; $round -lt 500; $round++) {
             $before = $seen.Count
             foreach ($row in $list.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)) {
@@ -168,13 +171,16 @@ public sealed class AppleMusicWindowService
             $advanced = $false
             try {
                 $current = $scroll.Current.VerticalScrollPercent
-                $percent = [Math]::Min(100, $current + 8)
+                if ($current -ge 100) { break }
+                # Overlap the visible page to avoid skipping virtualized rows on long lists.
+                $step = [Math]::Min(8.0, [Math]::Max(0.2, $scroll.Current.VerticalViewSize * 0.85))
+                $percent = [Math]::Min(100.0, $current + $step)
                 $scroll.SetScrollPercent($noScroll, $percent)
                 $advanced = $true
             } catch { }
 
             if (-not $advanced) {
-                try { $scroll.Scroll($noScroll, [System.Windows.Automation.ScrollAmount]::LargeIncrement) }
+                try { $scroll.Scroll($noMove, [System.Windows.Automation.ScrollAmount]::LargeIncrement) }
                 catch { break }
             }
 
@@ -185,7 +191,7 @@ public sealed class AppleMusicWindowService
             try { $scroll.SetScrollPercent($noScroll, 0) } catch { }
             for ($i = 0; $i -lt 60; $i++) {
                 try { if ($scroll.Current.VerticalScrollPercent -le 0.5) { break } } catch { break }
-                try { $scroll.Scroll($noScroll, [System.Windows.Automation.ScrollAmount]::LargeDecrement) }
+                try { $scroll.Scroll($noMove, [System.Windows.Automation.ScrollAmount]::LargeDecrement) }
                 catch { break }
                 Start-Sleep -Milliseconds 120
             }

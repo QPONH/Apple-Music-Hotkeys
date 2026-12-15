@@ -5,8 +5,6 @@ using AppleMusicOverlay.Models;
 
 namespace AppleMusicOverlay.Services;
 
-public sealed record GlobalHotkeyEventArgs(AppAction Action, string HotkeyText);
-
 public sealed class GlobalHotkeyService : IDisposable
 {
     private const int WmHotkey = 0x0312;
@@ -14,13 +12,12 @@ public sealed class GlobalHotkeyService : IDisposable
 
     private readonly Window _owner;
     private readonly LowLevelKeyboardHotkeyService _keyboardHook;
-    private readonly Dictionary<int, RegisteredHotkey> _hotkeys = new();
+    private readonly Dictionary<int, AppAction> _hotkeys = new();
     private HwndSource? _source;
     private int _nextId = 0x4150;
     private bool _disposed;
 
     public event EventHandler<AppAction>? ActionRequested;
-    public event EventHandler<GlobalHotkeyEventArgs>? HotkeyPressed;
 
     public GlobalHotkeyService(Window owner)
     {
@@ -44,6 +41,7 @@ public sealed class GlobalHotkeyService : IDisposable
             return _keyboardHook.Register(action, hotkeyText);
 
         IntPtr handle = EnsureHandle();
+        if (_nextId > 0xBFFF) _nextId = 0x4150;
         int id = _nextId++;
         bool registered = RegisterHotKey(handle, id, hotkey.Modifiers | ModNoRepeat, hotkey.VirtualKey);
         if (!registered)
@@ -51,7 +49,7 @@ public sealed class GlobalHotkeyService : IDisposable
             return false;
         }
 
-        _hotkeys[id] = new RegisteredHotkey(action, hotkeyText.Trim());
+        _hotkeys[id] = action;
         return true;
     }
 
@@ -101,12 +99,10 @@ public sealed class GlobalHotkeyService : IDisposable
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
-        if (msg == WmHotkey && _hotkeys.TryGetValue(wParam.ToInt32(), out RegisteredHotkey? hotkey))
+        if (msg == WmHotkey && _hotkeys.TryGetValue(wParam.ToInt32(), out AppAction action))
         {
             handled = true;
-            var args = new GlobalHotkeyEventArgs(hotkey.Action, hotkey.HotkeyText);
-            HotkeyPressed?.Invoke(this, args);
-            ActionRequested?.Invoke(this, hotkey.Action);
+            ActionRequested?.Invoke(this, action);
         }
 
         return IntPtr.Zero;
@@ -125,6 +121,4 @@ public sealed class GlobalHotkeyService : IDisposable
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
-
-    private sealed record RegisteredHotkey(AppAction Action, string HotkeyText);
 }

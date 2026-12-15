@@ -21,9 +21,7 @@ public sealed class TrayIconService : IDisposable
     private const string Tooltip = "MusicFloat";
     private const string IconFileName = "MusicFloat.ico";
 
-    private const int HwndMessage = -3;
-    private const uint TrayIconMessage = 0x8001; // WM_APP + 1
-    private const uint CallbackMessage = TrayIconMessage;
+    private const uint CallbackMessage = 0x8001; // WM_APP + 1
 
     private const uint NIM_ADD = 0x0;
     private const uint NIM_MODIFY = 0x1;
@@ -65,7 +63,6 @@ public sealed class TrayIconService : IDisposable
         _retryTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
         _retryTimer.Tick += (_, _) => RetryRegister();
 
-        CreateShellMessageWindow();
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
         SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
 
@@ -75,14 +72,13 @@ public sealed class TrayIconService : IDisposable
     /// <summary>True once the shell has really accepted the icon.</summary>
     public bool IsIconAvailable => _iconAvailable;
 
-    /// <summary>Reason reported by the last failed registration attempt (empty when healthy).</summary>
-    public string LastError { get; private set; } = string.Empty;
-
     /// <summary>Drops and re-adds the icon; safe to call at any time.</summary>
-    public void EnsureVisible()
+    private void EnsureVisible()
     {
         if (_disposed) return;
         RemoveIcon();
+        _icon?.Dispose();
+        _icon = null;
         TryRegister();
     }
 
@@ -98,7 +94,7 @@ public sealed class TrayIconService : IDisposable
             data.szInfo = Truncate(text, 255);
             data.dwInfoFlags = NIIF_INFO;
             if (Shell_NotifyIcon(NIM_MODIFY, ref data)) return true;
-            LastError = DescribeFailure("显示气泡提示失败");
+            CrashLog.Write(new Win32Exception(Marshal.GetLastWin32Error()), "TrayIcon:Balloon");
             return false;
         }
         catch (Exception ex)
@@ -115,13 +111,13 @@ public sealed class TrayIconService : IDisposable
         _retryTimer.Stop();
         SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
         SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
+        RemoveIcon();
         if (_messageWindow is not null)
         {
             _messageWindow.RemoveHook(ShellMessageHook);
             _messageWindow.Dispose();
             _messageWindow = null;
         }
-        RemoveIcon();
         _menu?.Dispose();
         _menu = null;
         _icon?.Dispose();
@@ -130,23 +126,17 @@ public sealed class TrayIconService : IDisposable
 
     private void RetryRegister()
     {
-        if (_disposed) return;
-        if (TryRegister())
-        {
-            _retryTimer.Stop();
-            _retryCount = 0;
-            return;
-        }
-        // Back off after the first minute so a permanently blocked shell does not spin.
-        _retryCount++;
-        if (_retryCount == 30) _retryTimer.Interval = TimeSpan.FromSeconds(30);
+        if (_disposed || _iconAvailable) return;
+        if (++_retryCount == 30) _retryTimer.Interval = TimeSpan.FromSeconds(30);
+        TryRegister();
     }
 
-    private bool TryRegister()
+    private void TryRegister()
     {
-        if (_disposed) return true;
+        if (_disposed) return;
         try
         {
+            if (_messageWindow is null) CreateShellMessageWindow();
             if (_menu is null) _menu = BuildMenu();
             _icon ??= LoadAppIcon(Forms.SystemInformation.SmallIconSize);
 
@@ -156,13 +146,7 @@ public sealed class TrayIconService : IDisposable
             data.hIcon = _icon.Handle;
             data.szTip = Tooltip;
             if (!Shell_NotifyIcon(NIM_ADD, ref data))
-            {
-                _iconAvailable = false;
-                LastError = DescribeFailure("托盘图标注册被系统拒绝");
-                CrashLog.Write(new Win32Exception(Marshal.GetLastWin32Error(), LastError), "TrayIcon:Register");
-                if (!_retryTimer.IsEnabled) _retryTimer.Start();
-                return false;
-            }
+                throw new Win32Exception(Marshal.GetLastWin32Error());
 
             // NOTIFYICON_VERSION_4 gives us click coordinates and lets balloons use the
             // modern (toast) presentation.
@@ -172,16 +156,18 @@ public sealed class TrayIconService : IDisposable
             Shell_NotifyIcon(NIM_SETVERSION, ref version);
 
             _iconAvailable = true;
-            LastError = string.Empty;
-            return true;
+            _retryTimer.Stop();
+            _retryCount = 0;
+            _retryTimer.Interval = TimeSpan.FromSeconds(2);
         }
         catch (Exception ex)
         {
             _iconAvailable = false;
-            LastError = $"0x{ex.HResult:X8} {ex.Message}";
-            CrashLog.Write(ex, "TrayIcon:Register");
-            if (!_retryTimer.IsEnabled) _retryTimer.Start();
-            return false;
+            if (!_retryTimer.IsEnabled)
+            {
+                CrashLog.Write(ex, "TrayIcon:Register");
+                _retryTimer.Start();
+            }
         }
     }
 
@@ -215,47 +201,19 @@ public sealed class TrayIconService : IDisposable
         guidItem = Guid.Empty
     };
 
-    private static string DescribeFailure(string what)
-    {
-        int error = Marshal.GetLastWin32Error();
-        string detail = error == 0 ? "系统未返回错误码" : new Win32Exception(error).Message + $" (0x{error:X})";
-        string integrity = ProcessIntegrity.ToText();
-        if (error == 5)
-        {
-            // ERROR_ACCESS_DENIED: the shell only accepts icons from a process at the same or
-            // higher integrity than the taskbar, so a sandboxed/low-integrity run is refused.
-            return $"{what}：{detail}（当前进程完整性级别：{integrity}）。" +
-                   "任务栏不接受低权限/沙箱方式运行的程序图标；请把 MusicFloat.exe 复制到本地普通目录、" +
-                   "在文件属性里勾选“解除锁定”，然后用普通用户双击运行。";
-        }
-        return $"{what}：{detail}（进程完整性：{integrity}）";
-    }
-
     private static string Truncate(string value, int max) =>
         string.IsNullOrEmpty(value) ? string.Empty : value.Length <= max ? value : value[..max];
 
     private void CreateShellMessageWindow()
     {
-        try
+        // Explorer broadcasts TaskbarCreated only to top-level windows, not HWND_MESSAGE.
+        var parameters = new HwndSourceParameters("MusicFloatTrayMessageWindow")
         {
-            // Message-only window: receives tray callbacks and the shell's "TaskbarCreated"
-            // broadcast that is sent after Explorer restarts.
-            var parameters = new HwndSourceParameters("MusicFloatTrayMessageWindow")
-            {
-                Width = 0,
-                Height = 0,
-                WindowStyle = 0,
-                ExtendedWindowStyle = 0,
-                ParentWindow = new IntPtr(HwndMessage)
-            };
-            _messageWindow = new HwndSource(parameters);
-            _messageWindow.AddHook(ShellMessageHook);
-            _taskbarCreatedMessage = RegisterWindowMessage("TaskbarCreated");
-        }
-        catch (Exception ex)
-        {
-            CrashLog.Write(ex, "TrayIcon:MessageWindow");
-        }
+            Width = 0, Height = 0, WindowStyle = 0, ExtendedWindowStyle = 0x80 // hidden tool window
+        };
+        _messageWindow = new HwndSource(parameters);
+        _messageWindow.AddHook(ShellMessageHook);
+        _taskbarCreatedMessage = RegisterWindowMessage("TaskbarCreated");
     }
 
     private IntPtr ShellMessageHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
@@ -316,19 +274,13 @@ public sealed class TrayIconService : IDisposable
         _owner.Dispatcher.BeginInvoke(action);
     }
 
-    private void OnDisplaySettingsChanged(object? sender, EventArgs e) => RunOnOwnerThread(() => EnsureVisible());
+    private void OnDisplaySettingsChanged(object? sender, EventArgs e) => PostToOwner(EnsureVisible);
 
     private void OnUserPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
     {
         // DPI scaling and icon-size changes arrive as a general preference change; reload
         // the icon so the shell gets a frame at the new native size instead of a scaled one.
-        if (e.Category == UserPreferenceCategory.General) RunOnOwnerThread(() => EnsureVisible());
-    }
-
-    private void RunOnOwnerThread(Action action)
-    {
-        if (_disposed || _owner.Dispatcher.HasShutdownStarted || _owner.Dispatcher.HasShutdownFinished) return;
-        _owner.Dispatcher.BeginInvoke(action);
+        if (e.Category == UserPreferenceCategory.General) PostToOwner(EnsureVisible);
     }
 
     private static Icon LoadAppIcon(System.Drawing.Size targetSize)

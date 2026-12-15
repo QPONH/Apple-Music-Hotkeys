@@ -44,6 +44,7 @@ public sealed class SmtcMediaSessionService
     private async Task SkipAsync(bool next, CancellationToken cancellationToken)
     {
         string? before = await ReadTrackKeyAsync(cancellationToken);
+        bool sent = false;
         for (int attempt = 0; attempt < 2; attempt++)
         {
             try
@@ -59,6 +60,7 @@ public sealed class SmtcMediaSessionService
                 bool accepted = next
                     ? await session.TrySkipNextAsync().AsTask(cancellationToken)
                     : await session.TrySkipPreviousAsync().AsTask(cancellationToken);
+                sent |= accepted;
                 if (accepted && await WaitForTrackChangeAsync(before, cancellationToken)) return;
             }
             catch (Exception ex) when (IsSessionGone(ex))
@@ -67,8 +69,10 @@ public sealed class SmtcMediaSessionService
             }
 
             _manager = null;
-            await Task.Delay(TimeSpan.FromMilliseconds(160), cancellationToken);
+            if (attempt == 0) await Task.Delay(TimeSpan.FromMilliseconds(160), cancellationToken);
         }
+        // A successful skip can still have identical metadata (repeat, duplicate queue entries).
+        if (!sent) throw new InvalidOperationException("未能发送切歌指令，请检查 Apple Music 的播放队列。");
     }
 
     private async Task<string?> ReadTrackKeyAsync(CancellationToken cancellationToken)
@@ -115,26 +119,9 @@ public sealed class SmtcMediaSessionService
             }
 
             _manager = null;
-            await Task.Delay(TimeSpan.FromMilliseconds(140), cancellationToken);
+            if (attempt == 0) await Task.Delay(TimeSpan.FromMilliseconds(140), cancellationToken);
         }
-    }
-
-    public async Task<(string Title, string Artist)?> GetCurrentTrackAsync(CancellationToken cancellationToken = default)
-    {
-        try
-        {
-            var session = await GetAppleMusicSessionAsync(cancellationToken);
-            if (session is null) return null;
-
-            var properties = await session.TryGetMediaPropertiesAsync().AsTask(cancellationToken);
-            if (properties is null || string.IsNullOrWhiteSpace(properties.Title)) return null;
-            return (properties.Title, ResolveArtist(properties));
-        }
-        catch (Exception ex) when (IsSessionGone(ex))
-        {
-            _manager = null;
-            return null;
-        }
+        throw new InvalidOperationException("没有可控制的 Apple Music 会话，请先打开 Apple Music 并播放音乐。");
     }
 
     public async Task<PlaybackSnapshot?> GetCurrentPlaybackAsync(CancellationToken cancellationToken = default)
@@ -173,26 +160,24 @@ public sealed class SmtcMediaSessionService
             TimeSpan duration = ReadDuration(timeline);
             TimeSpan reportedPosition = timeline?.Position ?? TimeSpan.Zero;
 
-            // Apple Music sometimes reports an end time that is an absolute clock rather than the
-            // track length, which yields a "duration" shorter than the position already played.
-            // The position is clamped to the duration, so trusting such a value freezes the overlay
-            // mid-song; fall back to a length derived from the position instead of dropping it,
-            // because the lyric lookup still needs a usable duration for version matching.
-            if (duration > TimeSpan.Zero && duration < reportedPosition + TimeSpan.FromSeconds(5))
-                duration = reportedPosition + TimeSpan.FromSeconds(1);
+            // Do not shorten the track during its last five seconds. If the end time is
+            // invalid, avoid passing a made-up duration into catalog matching.
+            if (duration > TimeSpan.Zero && duration < reportedPosition)
+                duration = TimeSpan.Zero;
 
             // This runs on every overlay tick (~8 Hz), so the expensive parts (artist resolution and
             // the title/artist concatenation used as the track key) are only rebuilt when the track
             // actually changes.
             string title = properties.Title;
             string artist = ResolveArtist(properties);
-            if (!string.Equals(title, _cachedTitle, StringComparison.Ordinal)
+            string album = (properties.AlbumTitle ?? string.Empty).Trim();
+            if (album != _cachedAlbum || !string.Equals(title, _cachedTitle, StringComparison.Ordinal)
                 || !string.Equals(artist, _cachedArtist, StringComparison.Ordinal))
             {
                 _cachedTitle = title;
                 _cachedArtist = artist;
-                _cachedTrackKey = title + "\n" + artist;
-                _cachedAlbum = (properties.AlbumTitle ?? string.Empty).Trim();
+                _cachedTrackKey = title + "\n" + artist + "\n" + album;
+                _cachedAlbum = album;
             }
 
             TimeSpan position = AdvancePosition(_cachedTrackKey, reportedPosition, playing, rate, duration);
@@ -267,7 +252,10 @@ public sealed class SmtcMediaSessionService
 
         if (!playing)
         {
-            // Paused: freeze instead of re-seeding from a stale sample.
+            // Freeze stationary samples, but keep explicit seeks while paused.
+            if (_positionSeeded && !_wasPlaying && reported != _lastReported)
+                _position = compensated;
+            _lastReported = reported;
             _wasPlaying = false;
             return Clamp(_positionSeeded ? _position : compensated, duration);
         }
@@ -310,19 +298,11 @@ public sealed class SmtcMediaSessionService
         // Hold the clock steady against sampling jitter, but do not clamp it hard: always forcing it
         // forward turns every jitter swing into a permanent ratchet, which ended up overshooting the
         // compensated lane by several hundred milliseconds.
-        if (next < _position - TimeSpan.FromMilliseconds(250)) next = _position - TimeSpan.FromMilliseconds(250);
+        if (Math.Abs(error.TotalSeconds) <= 3 && next < _position - TimeSpan.FromMilliseconds(250)) next = _position - TimeSpan.FromMilliseconds(250);
 
         _position = Clamp(next, duration);
-        LastReportedPosition = reported;
-        LastComputedPosition = _position;
         return _position;
     }
-
-    /// <summary>Raw session position from the last poll, for the sync diagnostic line.</summary>
-    public static TimeSpan LastReportedPosition { get; private set; }
-
-    /// <summary>Compensated position handed to the overlay on the last poll.</summary>
-    public static TimeSpan LastComputedPosition { get; private set; }
 
     private static TimeSpan Clamp(TimeSpan position, TimeSpan duration)
     {

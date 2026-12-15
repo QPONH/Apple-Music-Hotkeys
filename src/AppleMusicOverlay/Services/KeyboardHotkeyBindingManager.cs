@@ -2,16 +2,11 @@
 
 namespace AppleMusicOverlay.Services;
 
-public interface IHotkeySnapshotRegistrar
-{
-    bool TryRegisterSnapshot(IReadOnlyDictionary<AppAction, string> hotkeys, AppAction requiredAction);
-}
-
 public enum HotkeyApplyFailureKind
 {
     None,
     InternalConflict,
-    RegistrationFailed
+    InvalidKey
 }
 
 public sealed record HotkeyApplyResult(bool Success, string Message, HotkeyApplyFailureKind FailureKind = HotkeyApplyFailureKind.None, AppAction? ConflictAction = null);
@@ -38,33 +33,20 @@ public static class KeyboardHotkeyBindingManager
     public static string GetSettingValue(OverlaySettings settings, AppAction action) => Hotkeys[action].Get(settings);
     public static string GetUiLabel(AppAction action) => Hotkeys.TryGetValue(action, out var info) ? info.UiLabel : action.ToString();
 
-    public static HotkeyApplyResult Apply(OverlaySettings settings, AppAction action, string hotkeyText, IHotkeySnapshotRegistrar registrar)
+    public static HotkeyApplyResult Apply(OverlaySettings settings, AppAction action, string hotkeyText)
     {
         string normalized = hotkeyText.Trim();
-        Dictionary<AppAction, string> candidate = CreateSnapshot(settings);
-        candidate[action] = normalized;
-        AppAction? duplicate = FindDuplicate(candidate, action, normalized);
-        if (duplicate != null)
-            return new(false, $"该快捷键已被“{GetLabel(duplicate.Value)}”使用。", HotkeyApplyFailureKind.InternalConflict, duplicate);
-        if (!registrar.TryRegisterSnapshot(candidate, action))
-            return new(false, "快捷键注册失败，可能已被系统或其他程序占用。", HotkeyApplyFailureKind.RegistrationFailed);
-        SetSetting(settings, action, normalized);
-        return new(true, string.IsNullOrWhiteSpace(normalized) ? "快捷键已清除。" : $"已保存：{normalized}");
-    }
-
-    private static AppAction? FindDuplicate(Dictionary<AppAction, string> values, AppAction current, string value)
-    {
-        if (!HotkeyParser.TryParse(value, out HotkeyDefinition wanted)) return null;
-        foreach (var pair in values)
+        if (normalized.Length > 0)
         {
-            if (pair.Key != current
-                && HotkeyParser.TryParse(pair.Value, out HotkeyDefinition existing)
-                && existing == wanted)
-                return pair.Key;
+            if (!HotkeyParser.TryParse(normalized, out var wanted))
+                return new(false, "不支持这个按键，请改用字母、数字、方向键等。", HotkeyApplyFailureKind.InvalidKey);
+            foreach (var (other, info) in Hotkeys)
+            {
+                if (other != action && HotkeyParser.TryParse(info.Get(settings), out var existing) && existing == wanted)
+                    return new(false, $"该快捷键已被“{info.ConflictLabel}”使用。", HotkeyApplyFailureKind.InternalConflict, other);
+            }
         }
-        return null;
+        Hotkeys[action].Set(settings, normalized);
+        return new(true, string.IsNullOrWhiteSpace(normalized) ? "点击“应用”后清除快捷键。" : $"已录入 {normalized}，点击“应用”后生效。");
     }
-
-    private static void SetSetting(OverlaySettings settings, AppAction action, string value) => Hotkeys[action].Set(settings, value);
-    private static string GetLabel(AppAction action) => Hotkeys.TryGetValue(action, out var info) ? info.ConflictLabel : action.ToString();
 }

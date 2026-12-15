@@ -30,11 +30,7 @@ public sealed class PlaylistCacheService
     {
         var tracks = new List<PlaylistTrack>();
         string trimmed = (input ?? string.Empty).Trim();
-        if (trimmed.Length == 0)
-        {
-            LastScanned = Array.Empty<PlaylistTrack>();
-            return LastScanned;
-        }
+        if (trimmed.Length == 0) return Array.Empty<PlaylistTrack>();
 
         // The box can mix several links with plain lines, which is how a long playlist gets covered:
         // an Apple Music page only exposes the tracks it renders, so big libraries are pasted in
@@ -69,11 +65,8 @@ public sealed class PlaylistCacheService
 
         if (textLines.Count > 0) tracks.AddRange(ParseLines(string.Join('\n', textLines)));
 
-        LastScanned = tracks
-            .GroupBy(track => LyricsService.CacheKeyFor(track.Title, track.Artist), StringComparer.Ordinal)
-            .Select(group => group.First())
-            .ToList();
-        SaveLastScanned();
+        if (tracks.Count == 0) return Array.Empty<PlaylistTrack>();
+        SetScanned(tracks);
         return LastScanned;
     }
 
@@ -94,7 +87,8 @@ public sealed class PlaylistCacheService
         {
             if (!File.Exists(StorePath)) return;
             List<PlaylistTrack>? stored = JsonSerializer.Deserialize<List<PlaylistTrack>>(File.ReadAllText(StorePath));
-            LastScanned = stored ?? new List<PlaylistTrack>();
+            if (stored is not null)
+                LastScanned = stored.Where(t => t is not null && !string.IsNullOrWhiteSpace(t.Title)).ToList();
         }
         catch (Exception ex)
         {
@@ -214,7 +208,7 @@ public sealed class PlaylistCacheService
                     failed++;
                 }
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
                 break;
             }
@@ -226,15 +220,15 @@ public sealed class PlaylistCacheService
 
             // The cache writer is debounced; on a long playlist that means the file lags behind by
             // many tracks and a crash loses them. Flush every 25 tracks so progress is on disk.
-            if ((cached + failed) % 25 == 0) _lyrics.FlushCache();
+            if ((cached + failed) % 25 == 0) await Task.Run(_lyrics.FlushCache);
         }
 
-        _lyrics.FlushCache();
+        await Task.Run(_lyrics.FlushCache);
         return (cached, failed);
     }
 
     /// <summary>Removes every cached lyric that does not belong to the given playlist.</summary>
-    public int PruneAsync(IReadOnlyList<PlaylistTrack> tracks)
+    public int Prune(IReadOnlyList<PlaylistTrack> tracks)
     {
         var keep = new HashSet<string>(
             tracks.Select(track => LyricsService.CacheKeyFor(track.Title, track.Artist)),

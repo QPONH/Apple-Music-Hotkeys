@@ -12,6 +12,15 @@ public partial class App : Application
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        // A non-interactive distribution check. No hotkeys, tray, startup changes or user data.
+        if (e.Args is ["--self-test"])
+        {
+            using var icon = typeof(App).Assembly.GetManifestResourceStream("AppleMusicOverlay.Assets.MusicFloat.ico");
+            var label = new System.Windows.Controls.TextBlock { Text = "MusicFloat" };
+            label.Measure(new Size(200, 100));
+            Shutdown(icon is { Length: > 0 } && label.DesiredSize.Width > 0 ? 0 : 1);
+            return;
+        }
         _singleInstanceMutex = new Mutex(true, @"Local\MusicFloatAppleMusicHotkeys_SingleInstance", out bool createdNew);
         _ownsMutex = createdNew;
         if (!createdNew)
@@ -32,9 +41,10 @@ public partial class App : Application
         };
         // A GPU driver fault kills the process without any managed exception (no crash.log entry),
         // so software rendering is offered as an opt-in escape hatch under 设置 → 通用.
+        var settings = new OverlaySettingsService().Load();
         try
         {
-            if (new OverlaySettingsService().Load().SoftwareRendering)
+            if (settings.SoftwareRendering)
                 System.Windows.Media.RenderOptions.ProcessRenderMode = System.Windows.Interop.RenderMode.SoftwareOnly;
         }
         catch (Exception ex)
@@ -50,7 +60,7 @@ public partial class App : Application
         // tray.
         try
         {
-            var window = new MainWindow();
+            var window = new MainWindow(settings);
             MainWindow = window;
             if (window.PrepareStartup()) window.Show();
         }

@@ -1,9 +1,10 @@
+using AppleMusicOverlay.Models;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 
 namespace AppleMusicOverlay.Services;
 
-/// <summary>Waits for Apple Music and sends background window messages without moving the user's pointer.</summary>
+/// <summary>Runs a foreground queue recovery only while Apple Music owns the target window.</summary>
 public sealed class StartupPlaybackRecoveryService
 {
     private readonly SmtcMediaSessionService _mediaService;
@@ -32,6 +33,8 @@ public sealed class StartupPlaybackRecoveryService
     [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
     [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr hWnd, out RECT rect);
     [DllImport("user32.dll")] private static extern bool ClientToScreen(IntPtr hWnd, ref POINT point);
+    [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(POINT point);
+    [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
     [DllImport("user32.dll")] private static extern bool GetCursorPos(out POINT point);
     [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] private static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extraInfo);
@@ -39,55 +42,40 @@ public sealed class StartupPlaybackRecoveryService
     [StructLayout(LayoutKind.Sequential)] private struct POINT { public int X, Y; }
     [StructLayout(LayoutKind.Sequential)] private struct RECT { public int Left, Top, Right, Bottom; }
 
-    public async Task RunAsync(int queueXPercent, int queueYPercent, int songXPercent, int songYPercent, string queueMethod = "Keyboard", string songMethod = "Mouse", int waitSeconds = 2, CancellationToken cancellationToken = default)
+    /// <returns>False when playback was already running, true when input was sent.</returns>
+    public async Task<bool> RunAsync(OverlaySettings settings, bool manual, CancellationToken token)
     {
-        await Task.Delay(TimeSpan.FromSeconds(Math.Clamp(waitSeconds, 0, 600)), cancellationToken);
-        if (await _mediaService.IsAppleMusicPlayingAsync(cancellationToken)) return;
-        // Bounded polling: at most 24 checks (about 2 minutes), and cancellable by the UI.
-        const int maxChecks = 24;
-        for (int attempt = 0; attempt < maxChecks; attempt++)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            IntPtr hwnd = FindAppleMusicWindow();
-            if (hwnd != IntPtr.Zero)
-            {
-                await Task.Delay(800, cancellationToken);
-                await RunOnceAsync(hwnd, queueXPercent, queueYPercent, songXPercent, songYPercent, queueMethod, songMethod, 0, cancellationToken);
-                return;
-            }
-            if (attempt < maxChecks - 1)
-                await Task.Delay(TimeSpan.FromSeconds(5), cancellationToken);
-        }
-        throw new TimeoutException("等待 Apple Music 窗口超时（约 2 分钟）。可以启动 Apple Music 后点击“检查（运行一次）”重试。");
-    }
-
-    public async Task RunOnceAsync(int queueXPercent, int queueYPercent, int songXPercent, int songYPercent, string queueMethod = "Keyboard", string songMethod = "Mouse", int waitSeconds = 2, CancellationToken cancellationToken = default)
-    {
-        await Task.Delay(TimeSpan.FromSeconds(Math.Clamp(waitSeconds, 0, 600)), cancellationToken);
-        if (await _mediaService.IsAppleMusicPlayingAsync(cancellationToken)) return;
-        IntPtr hwnd = FindAppleMusicWindow();
-        if (hwnd == IntPtr.Zero) throw new InvalidOperationException("没有找到 Apple Music 窗口。请先启动 Apple Music，并确保主窗口未关闭。");
-        await RunOnceAsync(hwnd, queueXPercent, queueYPercent, songXPercent, songYPercent, queueMethod, songMethod, 0, cancellationToken);
-    }
-
-    private static async Task RunOnceAsync(IntPtr hwnd, int queueXPercent, int queueYPercent, int songXPercent, int songYPercent, string queueMethod, string songMethod, int waitSeconds, CancellationToken token)
-    {
-        await Task.Delay(TimeSpan.FromSeconds(Math.Clamp(waitSeconds, 0, 600)), token);
         token.ThrowIfCancellationRequested();
-        if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
-        ActivateTargetWindow(hwnd);
-        await WaitForTargetForegroundAsync(hwnd, token);
-        if (queueMethod == "Keyboard") await OpenQueueByKeyboardAsync(hwnd, token);
-        else await ClickAtPercentAsync(hwnd, queueXPercent, queueYPercent, token);
-        await Task.Delay(700, token);
-        EnsureTargetForeground(hwnd);
-        if (songMethod == "Keyboard") await SelectFirstSongByKeyboardAsync(hwnd, token);
-        else
+        if (await _mediaService.IsAppleMusicPlayingAsync(token)) return false;
+        int attempts = manual ? 1 : 24;
+        for (int attempt = 0; attempt < attempts; attempt++)
         {
-            await ClickAtPercentAsync(hwnd, songXPercent, songYPercent, token);
-            await Task.Delay(120, token);
-            await ClickAtPercentAsync(hwnd, songXPercent, songYPercent, token);
+            if (attempt > 0) await Task.Delay(TimeSpan.FromSeconds(5), token);
+            token.ThrowIfCancellationRequested();
+            IntPtr hwnd = FindAppleMusicWindow();
+            if (hwnd == IntPtr.Zero) continue;
+
+            await Task.Delay(TimeSpan.FromSeconds(Math.Clamp(settings.RecoveryWaitSeconds, 0, 600)), token);
+            if (await _mediaService.IsAppleMusicPlayingAsync(token)) return false;
+            token.ThrowIfCancellationRequested();
+            if (hwnd != FindAppleMusicWindow()) continue;
+
+            ActivateTargetWindow(hwnd);
+            await WaitForTargetForegroundAsync(hwnd, token);
+            if (settings.RecoveryQueueMethod == "Keyboard") await OpenQueueByKeyboardAsync(hwnd, token);
+            else await ClickAtPercentAsync(hwnd, settings.RecoveryQueueXPercent, settings.RecoveryQueueYPercent, null, token);
+
+            await Task.Delay(700, token);
+            if (await _mediaService.IsAppleMusicPlayingAsync(token)) return false;
+            token.ThrowIfCancellationRequested();
+            if (settings.RecoverySongMethod == "Keyboard") await SelectFirstSongByKeyboardAsync(hwnd, token);
+            else await ClickAtPercentAsync(hwnd, settings.RecoverySongXPercent, settings.RecoverySongYPercent,
+                settings.RecoveryDoubleClickMilliseconds, token);
+            return true;
         }
+
+        if (manual) throw new InvalidOperationException("没有找到稳定的 Apple Music 窗口，请先打开主窗口。");
+        throw new TimeoutException("等待 Apple Music 窗口超时，请启动 Apple Music 后点击“检查（运行一次）”。");
     }
 
     private static async Task OpenQueueByKeyboardAsync(IntPtr hwnd, CancellationToken token)
@@ -134,14 +122,8 @@ public sealed class StartupPlaybackRecoveryService
             throw new InvalidOperationException("当前前台窗口已不是 Apple Music。为避免向其他窗口发送按键，自动播放已中止。");
     }
 
-    private static bool IsTargetForeground(IntPtr hwnd)
-    {
-        IntPtr foreground = GetForegroundWindow();
-        if (foreground == IntPtr.Zero || hwnd == IntPtr.Zero) return false;
-        GetWindowThreadProcessId(hwnd, out uint targetPid);
-        GetWindowThreadProcessId(foreground, out uint foregroundPid);
-        return targetPid != 0 && targetPid == foregroundPid;
-    }
+    private static bool IsTargetForeground(IntPtr hwnd) =>
+        hwnd != IntPtr.Zero && hwnd == GetForegroundWindow();
 
     private static void PressKey(byte key) { KeyDown(key); Thread.Sleep(25); KeyUp(key); }
     private static void KeyDown(byte key) => keybd_event(key, 0, 0, UIntPtr.Zero);
@@ -158,7 +140,7 @@ public sealed class StartupPlaybackRecoveryService
         bool attachedForeground = foregroundThread != 0 && foregroundThread != currentThread && foregroundThread != targetThread && AttachThreadInput(currentThread, foregroundThread, true);
         try
         {
-            ShowWindow(hwnd, SW_RESTORE);
+            if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
             BringWindowToTop(hwnd);
             SetForegroundWindow(hwnd);
             SetActiveWindow(hwnd);
@@ -198,7 +180,7 @@ public sealed class StartupPlaybackRecoveryService
         return found;
     }
 
-    private static async Task ClickAtPercentAsync(IntPtr hwnd, int xPercent, int yPercent, CancellationToken token)
+    private static async Task ClickAtPercentAsync(IntPtr hwnd, int xPercent, int yPercent, int? doubleClickMs, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         EnsureTargetForeground(hwnd);
@@ -208,27 +190,40 @@ public sealed class StartupPlaybackRecoveryService
         int y = Math.Clamp(r.Bottom * Math.Clamp(yPercent, 0, 100) / 100, 0, Math.Max(0, r.Bottom - 1));
         POINT target = new() { X = x, Y = y };
         if (!ClientToScreen(hwnd, ref target)) throw new InvalidOperationException("无法计算 Apple Music 点击位置。");
-        GetCursorPos(out POINT original);
-        bool mouseButtonDown = false;
+        if (!GetCursorPos(out POINT original) || !SetCursorPos(target.X, target.Y))
+            throw new InvalidOperationException("无法定位鼠标。");
+
+        void Click()
+        {
+            EnsureTargetForeground(hwnd);
+            if (!IsAtTarget() || GetAncestor(WindowFromPoint(target), 2 /* GA_ROOT */) != hwnd)
+                throw new InvalidOperationException("鼠标已移动或目标位置被遮挡，已停止点击。");
+            // Keep down/up together so cancellation cannot leave the button pressed.
+            mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, UIntPtr.Zero);
+            mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, UIntPtr.Zero);
+        }
+
+        bool IsAtTarget() => GetCursorPos(out POINT p) && p.X == target.X && p.Y == target.Y;
+
         try
         {
-            SetCursorPos(target.X, target.Y);
             await Task.Delay(80, token);
-            EnsureTargetForeground(hwnd);
-            mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, UIntPtr.Zero);
-            mouseButtonDown = true;
-            await Task.Delay(60, token);
-            mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, UIntPtr.Zero);
-            mouseButtonDown = false;
+            await SendClicksAsync(Click, doubleClickMs, token);
             await Task.Delay(100, token);
         }
         finally
         {
-            // Cancellation between mouse-down and mouse-up must not leave the physical
-            // left button stuck; always release it before restoring the pointer.
-            if (mouseButtonDown) mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, UIntPtr.Zero);
-            SetCursorPos(original.X, original.Y);
+            if (IsAtTarget()) SetCursorPos(original.X, original.Y);
         }
     }
 
+    internal static async Task SendClicksAsync(Action click, int? doubleClickMs, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        click();
+        if (doubleClickMs is not int interval) return;
+        await Task.Delay(interval, token);
+        token.ThrowIfCancellationRequested();
+        click();
+    }
 }

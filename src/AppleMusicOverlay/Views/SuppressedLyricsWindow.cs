@@ -51,7 +51,7 @@ public sealed class SuppressedLyricsWindow : Window
         });
         header.Children.Add(new TextBlock
         {
-            Text = "下面这些歌的所有歌词来源都被排除了。点「恢复」让某一首重新参与查找。",
+            Text = "这里列出每首歌已排除的歌词来源。点「恢复」后，下次查找会重新使用这些来源。",
             Margin = new Thickness(0, 6, 0, 12),
             TextWrapping = TextWrapping.Wrap,
             Foreground = new SolidColorBrush(Color.FromRgb(0xB8, 0xC0, 0xCC))
@@ -64,6 +64,7 @@ public sealed class SuppressedLyricsWindow : Window
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             Content = _list
         };
+        scroll.PreviewMouseWheel += MainWindow.ScrollPage;
         Grid.SetRow(scroll, 1);
         root.Children.Add(scroll);
 

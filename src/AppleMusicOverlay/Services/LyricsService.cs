@@ -20,7 +20,8 @@ public sealed record LyricLine(TimeSpan Start, string Text, string? Translation 
 /// 「纯音乐，请欣赏」: it is shown for a real instrumental track, but it must not stop the lookup
 /// from trying a better catalog match when the provider answered for a different (instrumental) track.
 /// </summary>
-public sealed record LyricsResult(string Title, string Artist, IReadOnlyList<LyricLine> Lines, bool Placeholder = false, string? Source = null);
+public sealed record LyricsResult(string Title, string Artist, IReadOnlyList<LyricLine> Lines, bool Placeholder = false, string? Source = null,
+    string? MatchPolicy = null, string? TranslationSource = null);
 
 /// <summary>Outcome of one lyric lookup.</summary>
 public enum LyricsLookupStatus
@@ -33,7 +34,7 @@ public enum LyricsLookupStatus
     Unavailable
 }
 
-public sealed record LyricsLookupResult(LyricsLookupStatus Status, LyricsResult? Lyrics)
+public sealed record LyricsLookupResult(LyricsLookupStatus Status, LyricsResult? Lyrics, bool Instrumental = false)
 {
     public static LyricsLookupResult Found(LyricsResult lyrics) => new(LyricsLookupStatus.Found, lyrics);
     public static LyricsLookupResult NotFound { get; } = new(LyricsLookupStatus.NotFound, null);
@@ -47,7 +48,7 @@ public sealed record LyricsLookupResult(LyricsLookupStatus Status, LyricsResult?
 /// the best search hit is chosen by title, artist and duration instead of "first result wins".
 /// Providers run together: a dead LRCLIB connection must not hide lyrics that NetEase or KuGou already have.
 /// </summary>
-public sealed class LyricsService
+public sealed partial class LyricsService
 {
     /// <summary>
     /// How many lyrics are kept on disk. This is also the ceiling for the playlist downloader: with
@@ -60,13 +61,6 @@ public sealed class LyricsService
     private static readonly string LyricsServiceBuild =
         typeof(LyricsService).Assembly.GetName().Version?.ToString(3) ?? "?";
     private const string BrowserUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36";
-
-    /// <summary>
-    /// How long a found lyric waits for the parallel NetEase task to deliver its translation.
-    /// NetEase needs a search plus one lyric request per candidate entry, so this has to be a
-    /// meaningful share of the caller's per-attempt budget (4.5 s) or translations get lost.
-    /// </summary>
-    private static readonly TimeSpan TranslationGrace = TimeSpan.FromMilliseconds(2600);
 
     /// <summary>Localized title → catalog title pairs learned from the storefront (memory only).</summary>
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string Title, string Artist)> TitleAliases = new();
@@ -83,20 +77,22 @@ public sealed class LyricsService
 
     // Lyrics survive restarts: a song that was looked up once never shows "正在查找歌词" again.
     private static readonly string CacheFilePath = Path.Combine(AppPaths.SettingsDirectory, "lyrics-cache.json");
-    private static readonly JsonSerializerOptions CacheJsonOptions = new() { WriteIndented = false };
+    private static readonly JsonSerializerOptions CacheJsonOptions = new() { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingDefault };
 
     private readonly SmtcMediaSessionService _mediaService;
     private readonly object _cacheGate = new();
     private readonly Dictionary<string, LyricsResult> _lyricsCache = new(StringComparer.Ordinal);
     private readonly Queue<string> _cacheOrder = new();
     private readonly HashSet<string> _prefetchAttemptedTracks = new(StringComparer.Ordinal);
-    private bool _cacheFileLoaded;
-    private int _cacheSaveQueued;
-    private int _cacheDirty;
+    private readonly object _writeGate = new();
+    private readonly Timer _saveTimer;
+    private bool _cacheDirty;
 
     public LyricsService(SmtcMediaSessionService mediaService)
     {
         _mediaService = mediaService;
+        _saveTimer = new Timer(_ => FlushCache());
+        LoadBlockedFromDisk();
         // Warm the on-disk cache at startup so the very first track of a session can also be
         // served without the "正在查找歌词" placeholder.
         LoadCacheFromDisk();
@@ -219,15 +215,16 @@ public sealed class LyricsService
     private static async Task<(string Title, string Artist)?> ResolveOriginalTitleAsync(
         string title, string artist, string album, TimeSpan duration, CancellationToken token)
     {
-        if (string.IsNullOrWhiteSpace(artist)) return null;
+        if (string.IsNullOrWhiteSpace(artist) || Regex.IsMatch(title,
+            @"(?i)\b(?:remix|mix|remaster\w*|live|edit|cover|acoustic|demo|version|sped up|slowed)\b|现场|翻唱|混音")) return null;
         if (DateTime.UtcNow < _titleProbeBlockedUntilUtc) return null;
 
         string wantedTitle = NormalizeForCompare(title);
         string wantedArtist = NormalizeForCompare(artist);
-        string wantedAlbum = NormalizeForCompare(album);
+        string wantedAlbum = NormalizeForCompare(Regex.Replace(album, @"(?i)\s+[-–—]\s+(single|ep)$", ""));
         double wantedSeconds = duration.TotalSeconds;
         // Without a usable duration only an album/title match can tie a catalog entry to the track.
-        if (wantedSeconds <= 0 && wantedAlbum.Length == 0 && string.IsNullOrWhiteSpace(title)) return null;
+        if (wantedSeconds <= 0) return null;
 
         // The storefront is searched by "artist title", so the billing suffix Apple Music appends to
         // the artist ("yuri — Suki - Single") and the "(feat. …)" decoration must be removed first;
@@ -239,6 +236,7 @@ public sealed class LyricsService
 
         // Two narrow terms at most, and the storefront requests are counted: the iTunes Search API
         // throttles per IP, and a throttled probe used to fail silently for every track afterwards.
+        probeArtist = Regex.Split(probeArtist, @"(?i)(?<!\b[a-z]{2})/")[0].Trim();
         var terms = new List<string> { $"{probeArtist} {probeTitle}", probeArtist };
         var countries = new[] { "jp", "cn" };
         int requests = 0;
@@ -246,10 +244,10 @@ public sealed class LyricsService
         {
             // A term that carries the localized title is specific enough to tolerate a bigger
             // duration drift (Apple Music and the storefront disagree on some releases).
-            bool relaxedDuration = !string.Equals(term, artist, StringComparison.OrdinalIgnoreCase);
+
             foreach (string country in countries)
             {
-                if (requests >= 3) return null;
+                if (requests >= 3) break;
                 requests++;
 
                 ItunesSearchResponse? payload;
@@ -275,7 +273,7 @@ public sealed class LyricsService
                 if (payload?.Results is not { Count: > 0 }) continue;
 
                 (string Title, string Artist)? resolved = PickLocalizedTitle(
-                    payload.Results, artist, wantedTitle, wantedArtist, wantedAlbum, wantedSeconds, relaxedDuration);
+                    payload.Results, artist, wantedTitle, wantedAlbum, wantedSeconds);
                 if (resolved is not null) return resolved;
             }
         }
@@ -327,7 +325,8 @@ public sealed class LyricsService
             if (hit.DurationSeconds <= 0 || string.IsNullOrWhiteSpace(hit.Song)) continue;
             if (string.Equals(NormalizeForCompare(hit.Song), wanted, StringComparison.Ordinal)) continue;
             double difference = Math.Abs(hit.DurationSeconds - duration.TotalSeconds);
-            if (difference > 1.5) continue;
+            if (difference > 1.5 || !ArtistMatches(artist, hit.Singer) ||
+                !IsLocalizedPair(wanted, NormalizeForCompare(hit.Song)) || Instrumental(hit.Song)) continue;
             // Only a *unique* duration match identifies the track; otherwise a two-second
             // catalogue window would pick an equally long sibling song.
             if (++nearMatches > 1) return null;
@@ -342,10 +341,10 @@ public sealed class LyricsService
     }
 
     private static (string Title, string Artist)? PickLocalizedTitle(
-        List<ItunesTrack> tracks, string artist, string wantedTitle, string wantedArtist, string wantedAlbum,
-        double wantedSeconds, bool relaxedDuration)
+        List<ItunesTrack> tracks, string artist, string wantedTitle, string wantedAlbum,
+        double wantedSeconds)
     {
-        var ranked = new List<(ItunesTrack Track, double Difference, bool ArtistMatched)>();
+        var ranked = new List<ItunesTrack>();
         foreach (ItunesTrack track in tracks)
         {
             if (track.TrackTimeMillis is not > 0 || string.IsNullOrWhiteSpace(track.TrackName)) continue;
@@ -361,41 +360,21 @@ public sealed class LyricsService
             // different song (Thriller → Beat It), so it must never be used as a replacement.
             if (!IsLocalizedPair(wantedTitle, candidateKey)) continue;
 
-            bool artistMatched = CatalogTextMatches(NormalizeForCompare(track.ArtistName ?? string.Empty), wantedArtist);
-            if (wantedSeconds <= 0)
-            {
-                // No usable duration, so the artist is the only real evidence. Album agreement alone
-                // is not enough: the probe mapped the instrumental "Point the Star 2 / G Sounds" to
-                // BiSH's「プロミスザスター」purely because an album name happened to match, and the
-                // overlay then showed that song's Japanese lyrics.
-                if (!artistMatched && !relaxedDuration) continue;
-                ranked.Add((track, 0, artistMatched));
-                continue;
-            }
-
+            bool artistMatched = ArtistMatches(artist, track.ArtistName);
+            if (!artistMatched || Instrumental(candidateTitle) || Edition.IsMatch(candidateTitle) ||
+                wantedAlbum.Length == 0 || track.TrackId <= 0) continue;
+            var record = NormalizeForCompare(Regex.Replace(track.CollectionName ?? "", @"(?i)\s+[-–—]\s+(single|ep)$", ""));
+            if (record != wantedAlbum && !(wantedAlbum == wantedTitle && record == candidateKey)) continue;
             double difference = Math.Abs(track.TrackTimeMillis.Value / 1000d - wantedSeconds);
-            // A romanized artist name never matches the native-script catalog credit, so an exact
-            // duration match is the fallback signal; otherwise require the artist to agree.
-            double tolerance = relaxedDuration ? 6.0 : artistMatched ? 2.5 : 1.5;
-            if (difference > tolerance) continue;
-            ranked.Add((track, difference, artistMatched));
+            if (difference > 1.5) continue;
+            ranked.Add(track);
         }
 
-        foreach ((ItunesTrack track, _, _) in ranked
-            .OrderByDescending(item => item.ArtistMatched)
-            .ThenBy(item => item.Difference))
-        {
-            string candidateTitle = CleanMetadata(track.TrackName);
-            string candidateArtist = CleanMetadata(track.ArtistName);
-            return (candidateTitle, candidateArtist.Length > 0 ? candidateArtist : artist);
-        }
-        return null;
+        if (ranked.Select(r => r.TrackId).Distinct().Count() != 1) return null;
+        var selected = ranked[0];
+        return (CleanMetadata(selected.TrackName), CleanMetadata(selected.ArtistName));
     }
 
-    /// <summary>
-    /// True when the two normalized titles use different scripts, i.e. the catalog title is a
-    /// localization of the playing title rather than a different song. Latin ↔ CJK/Hangul only.
-    /// </summary>
     private static bool IsLocalizedPair(string wantedTitle, string candidateTitle)
     {
         static bool IsLatin(string text)
@@ -430,7 +409,7 @@ public sealed class LyricsService
                 && (candidate.Contains(wanted, StringComparison.Ordinal) || wanted.Contains(candidate, StringComparison.Ordinal))));
 
     public async Task<LyricsLookupResult> GetLyricsAsync(string title, string artist, string? album, TimeSpan duration,
-        bool forceRefresh = false, bool wantTranslation = false, CancellationToken token = default)
+        bool forceRefresh = false, bool wantTranslation = false, CancellationToken token = default, string? priority = null)
     {
         title = CleanMetadata(title);
         artist = CleanMetadata(artist);
@@ -438,8 +417,12 @@ public sealed class LyricsService
         if (string.IsNullOrWhiteSpace(title)) return LyricsLookupResult.NotFound;
         if (duration < TimeSpan.FromSeconds(1) || duration > TimeSpan.FromMinutes(30)) duration = TimeSpan.Zero;
 
-        LoadCacheFromDisk();
+        LyricsResult? cachedOriginal = null;
+        LyricsResult? fallback = null;
         string cacheKey = BuildCacheKey(title, artist);
+        (artist, album) = Billing(artist, album);
+        if (Instrumental(title) || string.IsNullOrWhiteSpace(artist)) return LyricsLookupResult.NotFound;
+        string policy = Policy(priority, album, duration);
         // One line per lookup: it proves which build is actually running and whether the localized
         // title probe is reached at all — the two things that were impossible to tell apart in the
         // log while diagnosing a "still not found" report.
@@ -452,35 +435,36 @@ public sealed class LyricsService
         {
             // A manual refresh must invalidate memory and disk. Otherwise a failed refresh leaves
             // the old answer in lyrics-cache.json and it reappears after the next restart.
-            bool cacheEntryRemoved;
-            lock (_cacheGate)
-            {
-                cacheEntryRemoved = _lyricsCache.Remove(cacheKey) || _cacheOrder.Contains(cacheKey);
-                if (cacheEntryRemoved)
-                {
-                    string[] retainedKeys = _cacheOrder.Where(key => !string.Equals(key, cacheKey, StringComparison.Ordinal)).ToArray();
-                    _cacheOrder.Clear();
-                    foreach (string key in retainedKeys) _cacheOrder.Enqueue(key);
-                }
-            }
-            if (cacheEntryRemoved) SaveCacheToDisk();
+            bool removed;
+            lock (_cacheGate) removed = RemoveCachedTrack(cacheKey);
+            if (removed) SaveCacheToDisk();
         }
         else
         {
             lock (_cacheGate)
             {
-                // A cached hit without translations must not block the translation feature: fall
-                // through to a fresh lookup so the NetEase translation can be attached.
-                if (_lyricsCache.TryGetValue(cacheKey, out LyricsResult? cached)
-                    && (!wantTranslation || HasTranslations(cached)))
-                    return LyricsLookupResult.Found(cached);
+                _lyricsCache.TryGetValue(cacheKey, out cachedOriginal);
+                if (cachedOriginal is { Placeholder: false, Lines.Count: > 0 } old &&
+                    !LooksRomanized(string.Join(" ", old.Lines.Select(l => l.Text))) &&
+                    (duration <= TimeSpan.Zero || old.Lines[^1].Start <= duration + TimeSpan.FromSeconds(3)) &&
+                    (old.MatchPolicy == null || old.MatchPolicy.EndsWith(":" + NormalizeKeepingBrackets(album) + ":" + Math.Round(duration.TotalSeconds))))
+                    fallback = old;
+                // Migrate bilingual entries only for the original billing, album and a plausible end time.
+                if (fallback is { MatchPolicy: null, Source: null } legacy && Order(priority).SequenceEqual(AllProviderNames) &&
+                    album.Length > 0 && AlbumMatch(Billing(legacy.Artist, "").Album, album) &&
+                    duration.TotalSeconds >= 30 && legacy.Lines[^1].Start >= duration * .65 &&
+                    !NeedsTranslations(legacy)) return LyricsLookupResult.Found(legacy);
+                if (fallback == null || ((priority != null || cachedOriginal?.MatchPolicy != null) && cachedOriginal?.MatchPolicy != policy))
+                    cachedOriginal = null;
+                if (cachedOriginal != null && (priority != null || !wantTranslation || HasTranslations(cachedOriginal)))
+                    return LyricsLookupResult.Found(wantTranslation ? RecoverTranslation(cacheKey, cachedOriginal) : cachedOriginal);
             }
         }
 
         // Apple Music localizes titles ("void" for 「空の箱」). The catalog probe runs in parallel
         // with the lyric search so it does not have to fit into the caller's per-attempt budget;
         // it is cancelled as soon as a provider returns lyrics.
-        string aliasKey = TitleAliasKey(title, artist);
+        string aliasKey = TitleAliasKey(title, artist) + ":" + policy;
         bool knownAlias = TitleAliases.TryGetValue(aliasKey, out (string Title, string Artist) alias);
         // A manual refresh (or a forced lookup) must also clear the probe's rate-limit cooldown:
         // otherwise a track that missed because the storefront was throttled keeps failing for
@@ -494,11 +478,12 @@ public sealed class LyricsService
             ? Task.FromResult<(string Title, string Artist)?>(alias)
             : ResolveOriginalTitleAsync(title, artist, album, duration, resolveCancellation.Token);
 
-        LyricsLookupResult lookup = await LookupAsync(title, artist, album, duration, wantTranslation, token, cacheKey);
+        LyricsLookupResult lookup = await LookupAsync(title, artist, album, duration, wantTranslation, token, cacheKey, priority);
         CrashLog.WriteNote("LyricsStage",
             $"{title} | lookup={lookup.Status} | lyrics={(lookup.Lyrics is null ? "null" : "set")} | probeDone={titleProbe.IsCompleted}");
         // Real lyrics end the catalog probe; a placeholder ("纯音乐，请欣赏") does not: it usually
         // means a provider matched an instrumental edition of a localized title.
+        if (lookup.Instrumental) { resolveCancellation.Cancel(); return lookup; }
         if (lookup.Lyrics is not null && !lookup.Lyrics.Placeholder) resolveCancellation.Cancel();
         else if (lookup.Lyrics is { Placeholder: true })
             CrashLog.WriteNote("LyricsPlaceholder", $"{title} | {artist} | {(int)duration.TotalSeconds}s");
@@ -517,7 +502,7 @@ public sealed class LyricsService
                     TitleAliases[aliasKey] = resolved;
                 }
                 CrashLog.WriteNote("LyricsTitleResolve", $"{title} | {artist} -> {resolved.Title} | {resolved.Artist}");
-                LyricsLookupResult retried = await LookupAsync(resolved.Title, resolved.Artist, album, duration, wantTranslation, token, cacheKey);
+                LyricsLookupResult retried = await LookupAsync(resolved.Title, resolved.Artist, album, duration, wantTranslation, token, cacheKey, priority);
                 if (retried.Lyrics is not null && !retried.Lyrics.Placeholder) lookup = retried;
                 else if (lookup.Lyrics is null && retried.Lyrics is not null) lookup = retried;
             }
@@ -533,7 +518,15 @@ public sealed class LyricsService
         resolveCancellation.Cancel();
         // A placeholder is not cached: the next play of the same track gets another chance to be
         // matched to its real (non-instrumental) catalog entry.
-        if (lookup.Lyrics is not null && !lookup.Lyrics.Placeholder) Remember(cacheKey, lookup.Lyrics);
+        token.ThrowIfCancellationRequested();
+        if (lookup.Lyrics is { Placeholder: false } matched)
+        {
+            if (fallback != null && HasTranslations(fallback)) matched = MergeTranslation(matched, fallback);
+            if (wantTranslation) matched = RecoverTranslation(cacheKey, matched);
+            lookup = LyricsLookupResult.Found(matched with { MatchPolicy = policy });
+            Remember(cacheKey, lookup.Lyrics!);
+        }
+        else if (fallback is not null) return LyricsLookupResult.Found(wantTranslation ? RecoverTranslation(cacheKey, fallback) : fallback);
         return lookup;
     }
 
@@ -559,7 +552,7 @@ public sealed class LyricsService
         lyrics.Lines.Any(line => !string.IsNullOrWhiteSpace(line.Translation));
 
     private async Task<LyricsLookupResult> LookupAsync(string title, string artist, string album, TimeSpan duration,
-        bool wantTranslation, CancellationToken token, string? trackKey = null)
+        bool wantTranslation, CancellationToken token, string? trackKey, string? priority)
     {
         var candidates = BuildCandidates(title, artist).ToList();
         if (candidates.Count == 0) return LyricsLookupResult.NotFound;
@@ -578,266 +571,77 @@ public sealed class LyricsService
             : TryLrclibCandidatesAsync(candidates, album, duration, lookupToken);
         Task<(LrcLibResponse? Data, bool Failed)> neteaseTask = rejected.Contains("netease")
             ? Task.FromResult<(LrcLibResponse? Data, bool Failed)>((null, false))
-            : TryNeteaseCandidatesAsync(candidates, duration, wantTranslation, lookupToken);
+            : TryNeteaseCandidatesAsync(candidates, album, duration, wantTranslation, lookupToken);
         Task<(LrcLibResponse? Data, bool Failed)> kugouTask = rejected.Contains("kugou")
             ? Task.FromResult<(LrcLibResponse? Data, bool Failed)>((null, false))
             : TryKugouAsync(title, artist, duration, lookupToken);
         Task<(LrcLibResponse? Data, bool Failed)> kuwoTask = rejected.Contains("kuwo")
             ? Task.FromResult<(LrcLibResponse? Data, bool Failed)>((null, false))
             : TryKuwoAsync(candidates, duration, lookupToken);
-        // QQ Music (search answers 500 without a signed request) and the gdstudio aggregator
-        // (host unreachable) were verified dead on 2026-10-26, so they are no longer queried:
-        // every request they cost was a wasted round trip on each track change.
-        Task[] providerTasks = { lrclibTask, neteaseTask, kugouTask, kuwoTask };
-        var fallbacks = new[] { neteaseTask, kugouTask, kuwoTask };
-        // Only NetEase (tlyric) returns a timestamped translation among the live providers.
-        var translationSources = new[] { neteaseTask };
-        // The caller caps each attempt at 4.5 s, so the fallback grace period must be shorter
-        // than that limit or the Chinese providers could be canceled before they are considered.
-        Task grace = Task.Delay(TimeSpan.FromMilliseconds(1200), lookupToken);
-
-        // When the caller wants a translation and the winning result has none, wait for the
-        // providers that carry one instead of issuing a second search.
-        async Task<LyricsLookupResult> FinalizeAsync(LyricsLookupResult result)
+        var sources = new Dictionary<string, Task<(LrcLibResponse? Data, bool Failed)>>
         {
-            if (!wantTranslation || result.Lyrics is null || HasTranslations(result.Lyrics)) return result;
-            try
-            {
-                if (translationSources.Any(task => !task.IsCompleted))
-                {
-                    using var graceCancellation = CancellationTokenSource.CreateLinkedTokenSource(lookupToken);
-                    Task all = Task.WhenAll(translationSources);
-                    await Task.WhenAny(all, Task.Delay(TranslationGrace, graceCancellation.Token));
-                    graceCancellation.Cancel();
-                }
-
-                foreach (Task<(LrcLibResponse? Data, bool Failed)> task in translationSources)
-                {
-                    if (!task.IsCompleted || task.IsCanceled || task.IsFaulted) continue;
-                    (LrcLibResponse? data, _) = await task;
-                    if (string.IsNullOrWhiteSpace(data?.TranslationLyrics)) continue;
-                    List<LyricLine> translated = ParseLrc(data.TranslationLyrics);
-                    if (translated.Count == 0) continue;
-                    return LyricsLookupResult.Found(new LyricsResult(result.Lyrics.Title, result.Lyrics.Artist,
-                        AttachTranslations(result.Lyrics.Lines, translated),
-                        result.Lyrics.Placeholder, result.Lyrics.Source));
-                }
-
-                // Nothing carried a translation: record why, so this can be diagnosed from the log
-                // instead of guessing which source answered.
-                CrashLog.WriteNote("LyricsTranslationMiss",
-                    $"{title} | {artist} | {(int)duration.TotalSeconds}s | {string.Join(", ", DescribeTranslationSources())}");
-                return result;
-            }
-            catch (OperationCanceledException)
-            {
-                return result;
-            }
-            catch (Exception ex)
-            {
-                CrashLog.Write(ex, "Lyrics:TranslationAttach");
-                return result;
-            }
-        }
-
-        string[] DescribeTranslationSources()
-        {
-            var states = new List<string>();
-            foreach (Task<(LrcLibResponse? Data, bool Failed)> task in translationSources)
-            {
-                if (!task.IsCompleted)
-                {
-                    states.Add("pending");
-                    continue;
-                }
-                if (task.IsFaulted)
-                {
-                    states.Add("failed");
-                    continue;
-                }
-                if (task.IsCanceled)
-                {
-                    states.Add("canceled");
-                    continue;
-                }
-
-                LrcLibResponse? data = task.Result.Data;
-                if (data is null) states.Add("no-data");
-                else if (data.TranslationLyrics is { Length: > 0 }) states.Add("has-translation");
-                else states.Add($"no-translation(lyric={data.SyncedLyrics?.Length ?? 0})");
-            }
-            return states.ToArray();
-        }
-
-        string ProviderName(Task<(LrcLibResponse? Data, bool Failed)> task) =>
-            task == neteaseTask ? "netease" : task == kugouTask ? "kugou" : "kuwo";
-
-        // Which source won is the one piece of context the log was missing: a wrong lyric is much
-        // easier to explain when the provider is known.
-        LyricsLookupResult Seal(LyricsLookupResult result, string source)
-        {
-            if (result.Lyrics is not null)
-            {
-                CrashLog.WriteNote("LyricsSource",
-                    $"{source} | {title} | {artist} | {result.Lyrics.Lines.Count} lines");
-                // The source travels with the result so the "wrong lyrics" button knows which one
-                // to drop for this track.
-                return result with { Lyrics = result.Lyrics with { Source = source } };
-            }
-            return result;
-        }
-
+            ["lrclib"] = lrclibTask, ["netease"] = neteaseTask, ["kugou"] = kugouTask, ["kuwo"] = kuwoTask
+        };
+        var order = Order(priority);
+        bool failed = false;
+        // Start searches together but respect configured order independently of response speed.
+        var deadline = Task.Delay(3800, lookupToken);
+        bool instrumental = false;
+        var hits = new List<(LyricsResult Hit, bool Timed)>();
         try
         {
-            // A provider can answer with lyrics for a shorter edit of the track (radio edit, live
-            // take): the text is then correct but stops halfway, which drifts the overlay. Such an
-            // answer is only used when no complete one shows up.
-            LyricsLookupResult? incomplete = null;
-            string incompleteProvider = "unknown";
-            bool collected = false;
-
-            // LRCLIB mirrors the official lyric, so it is the most likely to be the original
-            // language. When another provider answers first, give LRCLIB/NetEase a short extra window
-            // and prefer the higher-ranked source: KuGou occasionally indexes an English version of a
-            // Japanese song, whose text is right but whose timing does not match the original.
-            static int ProviderRank(string name) => name switch
+            foreach (string name in order)
             {
-                "lrclib" => 0,
-                "netease" => 1,
-                "kugou" => 2,
-                _ => 3
-            };
-
-            async Task<LyricsLookupResult?> AcceptAsync(LyricsLookupResult? found, string provider)
+                if (rejected.Contains(name)) continue;
+                if (name == "lyricsovh")
+                {
+                    // This endpoint returns text without version, artist or duration metadata.
+                    // Require explicit promotion and avoid titles with version qualifiers.
+                    if (Array.IndexOf(order, name) == order.Length - 1 || ContainsCjk(title) ||
+                        ContainsCjk(artist) || Regex.IsMatch(title, @"[(（\[]|\s[-—–]\s")) continue;
+                    sources[name] = TryLyricsOvhAsync(title, artist, lookupToken);
+                }
+                var task = sources[name];
+                if (!task.IsCompleted) await Task.WhenAny(task, deadline);
+                token.ThrowIfCancellationRequested();
+                if (!task.IsCompletedSuccessfully) { failed = true; continue; }
+                var outcome = await task;
+                failed |= outcome.Failed;
+                if (outcome.Data?.Instrumental == true) { instrumental |= hits.Count == 0; continue; }
+                if (TryBuild(title, artist, duration, outcome)?.Lyrics is not { Placeholder: false } hit) continue;
+                if (hit.Lines.Count == 0 || (duration > TimeSpan.Zero &&
+                    hit.Lines[^1].Start > duration + TimeSpan.FromSeconds(3))) continue;
+                if (!IsCompleteLyrics(hit, duration) && hit.Lines.Count < 5) continue;
+                bool timed = outcome.Data?.SyncedLyrics is string synced && Timestamp.Matches(synced).Count >= 4;
+                hits.Add((hit with { Source = name }, timed));
+                // Allow extra time for translated entries within the same overall deadline.
+                if (hits.Count == 1 && !deadline.IsCompleted)
+                    deadline = Task.WhenAny(deadline, Task.Delay(wantTranslation ? 1200 : 400, lookupToken));
+            }
+            token.ThrowIfCancellationRequested();
+            if (instrumental && hits.Count < 2) return LyricsLookupResult.NotFound with { Instrumental = true };
+            if (hits.Count > 0)
             {
-                if (found is null) return null;
-                if (!IsCompleteLyrics(found.Lyrics, duration))
+                var selected = ChooseTranscript(hits);
+                if (wantTranslation && NeedsTranslations(selected))
                 {
-                    incomplete ??= found;
-                    if (incomplete == found) incompleteProvider = provider;
-                    TimeSpan last = found.Lyrics!.Lines[^1].Start;
-                    CrashLog.WriteNote("LyricsIncomplete",
-                        $"{provider} | {title} | last={(int)last.TotalSeconds}s / {(int)duration.TotalSeconds}s");
-                    return null;
-                }
-
-                if (!collected)
-                {
-                    collected = true;
-                    try
+                    foreach (var other in hits)
                     {
-                        using var wait = CancellationTokenSource.CreateLinkedTokenSource(lookupToken);
-                        await Task.WhenAny(Task.WhenAll(providerTasks), Task.Delay(TimeSpan.FromMilliseconds(400), wait.Token));
-                        wait.Cancel();
-                    }
-                    catch (OperationCanceledException) { }
-                }
-
-                LyricsLookupResult? best = found;
-                string bestProvider = provider;
-                int bestKana = ContainsKana(found.Lyrics) ? 0 : 1;
-                int bestRank = ProviderRank(provider);
-                foreach ((Task<(LrcLibResponse? Data, bool Failed)> task, string name) in new[]
-                {
-                    (lrclibTask, "lrclib"), (neteaseTask, "netease"), (kugouTask, "kugou"), (kuwoTask, "kuwo")
-                })
-                {
-                    if (!task.IsCompleted || task.IsFaulted || task.IsCanceled) continue;
-                    LyricsLookupResult? candidate = TryBuild(title, artist, duration, await task);
-                    if (candidate is null || !IsCompleteLyrics(candidate.Lyrics, duration)) continue;
-
-                    // A Japanese original always carries kana; a romanized or English rendition does
-                    // not. Preferring kana picks the original over a translated entry (KuGou indexes
-                    // English versions of Japanese songs), and only then falls back to source order.
-                    int kana = ContainsKana(candidate.Lyrics) ? 0 : 1;
-                    int rank = ProviderRank(name);
-                    if (kana < bestKana || (kana == bestKana && rank < bestRank))
-                    {
-                        best = candidate;
-                        bestProvider = name;
-                        bestKana = kana;
-                        bestRank = rank;
+                        if (other.Hit.Source == selected.Source || !HasTranslations(other.Hit)) continue;
+                        selected = MergeTranslation(selected, other.Hit);
+                        if (!NeedsTranslations(selected)) break;
                     }
                 }
-
-                return await FinalizeAsync(Seal(best, bestProvider));
+                return LyricsLookupResult.Found(selected);
             }
-
-            while (true)
-            {
-                var pending = new List<Task>();
-                if (!lrclibTask.IsCompleted) pending.Add(lrclibTask);
-                foreach (Task<(LrcLibResponse? Data, bool Failed)> task in fallbacks)
-                    if (!task.IsCompleted) pending.Add(task);
-                if (!grace.IsCompleted) pending.Add(grace);
-                if (pending.Count == 0 || pending.All(task => task == grace)) break;
-
-                await Task.WhenAny(pending);
-
-                if (lrclibTask.IsCompleted)
-                {
-                    LyricsLookupResult? accepted = await AcceptAsync(TryBuild(title, artist, duration, await lrclibTask), "lrclib");
-                    if (accepted is not null) return accepted;
-                }
-
-                if (lrclibTask.IsCompleted || grace.IsCompleted)
-                {
-                    foreach (Task<(LrcLibResponse? Data, bool Failed)> task in fallbacks)
-                    {
-                        if (!task.IsCompleted) continue;
-                        LyricsLookupResult? accepted = await AcceptAsync(TryBuild(title, artist, duration, await task), ProviderName(task));
-                        if (accepted is not null) return accepted;
-                    }
-                }
-
-                if (lrclibTask.IsCompleted && fallbacks.All(task => task.IsCompleted)) break;
-            }
-
-            LyricsLookupResult? lrclibAccepted = await AcceptAsync(TryBuild(title, artist, duration, await lrclibTask), "lrclib");
-            if (lrclibAccepted is not null) return lrclibAccepted;
-            foreach (Task<(LrcLibResponse? Data, bool Failed)> task in fallbacks)
-            {
-                LyricsLookupResult? accepted = await AcceptAsync(TryBuild(title, artist, duration, await task), ProviderName(task));
-                if (accepted is not null) return accepted;
-            }
-
-            bool anyFailed = (await lrclibTask).Failed || (await neteaseTask).Failed || (await kugouTask).Failed;
-            // lyrics.ovh is plain-text and often slow. Only spend that request on non-CJK tracks,
-            // which are the ones it can actually answer, and only after the synced sources missed.
-            if (!ContainsCjk(title) && !ContainsCjk(artist))
-            {
-                (LrcLibResponse? ovh, bool ovhFailed) = await TryLyricsOvhAsync(candidates[0].Title, candidates[0].Artist, lookupToken);
-                anyFailed |= ovhFailed;
-                LyricsLookupResult? ovhAccepted = await AcceptAsync(
-                    TryBuild(candidates[0].Title, candidates[0].Artist, duration, (ovh, ovhFailed)), "lyricsovh");
-                if (ovhAccepted is not null) return ovhAccepted;
-            }
-
-            if (incomplete is not null) return await FinalizeAsync(Seal(incomplete, incompleteProvider));
-            return anyFailed ? LyricsLookupResult.Unavailable : LyricsLookupResult.NotFound;
+            return failed ? LyricsLookupResult.Unavailable : LyricsLookupResult.NotFound;
         }
         finally
         {
-            // Kept in memory (not the log file) so a diagnostic harness can print it even while
-            // another instance holds the log file open.
-            LastTrace = string.Join(" || ",
-                DescribeProvider(lrclibTask, "lrclib"),
-                DescribeProvider(neteaseTask, "netease"),
-                DescribeProvider(kugouTask, "kugou"),
-                DescribeProvider(kuwoTask, "kuwo"));
-
             lookupCancellation.Cancel();
-            // Observe every provider task so a late cancellation/fault cannot become an
-            // unobserved task exception. Cancellation is expected when another provider wins.
-            try { await Task.WhenAll(providerTasks.Append(grace)).WaitAsync(TimeSpan.FromMilliseconds(1500)).ConfigureAwait(false); }
-            catch (TimeoutException) { /* a slow provider must not hold the whole lookup */ }
-            catch (OperationCanceledException) { }
-            catch (Exception ex) { CrashLog.Write(ex, "Lyrics:ProviderCompletion"); }
         }
     }
 
-    /// <summary>Last provider outcome, for diagnostics (the log file may be locked by another instance).</summary>
-    public static string LastTrace { get; private set; } = string.Empty;
 
     /// <summary>
     /// True when the lyric timeline reaches the end of the track. Lyrics for a shorter edit stop
@@ -865,18 +669,10 @@ public sealed class LyricsService
     private static bool LrcCoversTrack(string lrc, TimeSpan duration) =>
         LyricsCoverTrack(ParseLrc(lrc), duration);
 
-    private static string DescribeProvider(Task<(LrcLibResponse? Data, bool Failed)> task, string name)
-    {
-        if (!task.IsCompleted) return $"{name}: pending";
-        if (task.IsFaulted) return $"{name}: faulted {task.Exception?.GetBaseException().GetType().Name}";
-        if (task.IsCanceled) return $"{name}: canceled";
-        LrcLibResponse? data = task.Result.Data;
-        return $"{name}: failed={task.Result.Failed} lyric={data?.SyncedLyrics?.Length ?? -1} trans={data?.TranslationLyrics?.Length ?? -1} name={data?.TrackName} artist={data?.ArtistName}";
-    }
-
     private static LyricsLookupResult? TryBuild(string title, string artist, TimeSpan duration, (LrcLibResponse? Data, bool Failed) outcome)
     {
-        if (outcome.Data is null) return null;
+        if (outcome.Data is null || (outcome.Data.SyncedLyrics is string lrc &&
+            !HeaderMatches(title, artist, lrc))) return null;
         LyricsLookupResult built = BuildResult(title, artist, outcome.Data, duration);
         if (built.Status == LyricsLookupStatus.Found)
         {
@@ -904,7 +700,7 @@ public sealed class LyricsService
         // Providers (NetEase in particular) answer with a credit-only payload ("作词 : …",
         // "作曲 : …") for tracks whose real lyrics they do not have. Treating that as a hit made
         // the overlay show two lines of credits for the whole song, so ask the next provider.
-        lines = WithoutCreditLines(lines);
+        lines = CollapseBilingual(WithoutCreditLines(lines));
         if (lines.Count == 0) return LyricsLookupResult.NotFound;
 
         // LRC files often open with a "Title - Artist" header line at 00:00; showing it as a lyric
@@ -920,10 +716,8 @@ public sealed class LyricsService
             return LyricsLookupResult.NotFound;
         }
 
-        // A Chinese-only lyric for a track whose title and artist carry no Chinese is a fan
-        // translation ("填词") of a Japanese/English song — typically an instrumental OST theme.
-        // Chinese originals always have Chinese in the title, artist or album.
-        if (!ContainsCjk(title) && !ContainsCjk(artist) && IsChineseOnlyLyric(lines))
+        // Restrict the adaptation filter to a Japanese catalogue title.
+        if (data.SourceTitle != null && ContainsKanaText(data.SourceTitle) && IsChineseOnlyLyric(lines))
         {
             CrashLog.WriteNote("LyricsForeignFilled", $"{title} | {artist} | {lines.Count} lines");
             return LyricsLookupResult.NotFound;
@@ -943,6 +737,9 @@ public sealed class LyricsService
                     lines = lines.Select((line, index) => line with { Translation = plainTranslations[index] }).ToList();
             }
         }
+        if (LooksRomanized(string.Join(" ", lines.Select(l => l.Text)))) return LyricsLookupResult.NotFound;
+        lines = lines.Select(l => l.Translation != null && !Useful(l.Text, l.Translation)
+            ? l with { Translation = null } : l).ToList();
         return LyricsLookupResult.Found(new LyricsResult(title, artist, lines, IsPlaceholderLyric(lines)));
     }
 
@@ -979,20 +776,21 @@ public sealed class LyricsService
     private static List<LyricLine> AttachTranslations(IReadOnlyList<LyricLine> lines, IReadOnlyList<LyricLine> translations)
     {
         var result = new List<LyricLine>(lines.Count);
-        int translationIndex = 0;
-        foreach (LyricLine line in lines)
+        int next = 0;
+        foreach (var line in lines)
         {
-            while (translationIndex + 1 < translations.Count
-                && Math.Abs((translations[translationIndex + 1].Start - line.Start).TotalMilliseconds)
-                    < Math.Abs((translations[translationIndex].Start - line.Start).TotalMilliseconds))
+            while (next < translations.Count && translations[next].Start < line.Start - TimeSpan.FromMilliseconds(800))
+                next++;
+            while (next + 1 < translations.Count &&
+                   (translations[next + 1].Start - line.Start).Duration() < (translations[next].Start - line.Start).Duration())
+                next++;
+            if (next < translations.Count && (translations[next].Start - line.Start).Duration().TotalMilliseconds <= 800)
             {
-                translationIndex++;
+                var translated = translations[next++].Text;
+                result.Add(string.IsNullOrWhiteSpace(line.Translation) && Fingerprint(translated) != Fingerprint(line.Text)
+                    ? line with { Translation = translated } : line);
             }
-
-            LyricLine candidate = translations[translationIndex];
-            result.Add(Math.Abs((candidate.Start - line.Start).TotalSeconds) <= 2.0
-                ? line with { Translation = candidate.Text }
-                : line);
+            else result.Add(line);
         }
         return result;
     }
@@ -1040,50 +838,10 @@ public sealed class LyricsService
     /// </summary>
     private static IEnumerable<(string Title, string Artist)> BuildCandidates(string title, string artist)
     {
-        List<string> titles = BuildTitleVariants(title);
         List<string> artists = BuildArtistVariants(artist);
-        int yielded = 0;
-        foreach (string candidateTitle in titles)
-        {
-            foreach (string candidateArtist in artists)
-            {
-                yield return (candidateTitle, candidateArtist);
-                if (++yielded >= 6) yield break;
-            }
-        }
+        foreach (string name in artists.Where(a => a.Length > 0))
+            yield return (title, name);
     }
-
-    private static List<string> BuildTitleVariants(string title)
-    {
-        var variants = new List<string>();
-        void Add(string? value)
-        {
-            value = CleanMetadata(value);
-            if (string.IsNullOrWhiteSpace(value)) return;
-            string cleaned = TrimDecorations(value);
-            if (cleaned.Length == 0) return;
-            if (!variants.Contains(cleaned, StringComparer.OrdinalIgnoreCase)) variants.Add(cleaned);
-        }
-
-        Add(title);
-
-        // "Song (feat. X)" / "Song [Live]" / "Song（中文名）": the bracketed part is decoration.
-        string withoutBrackets = Regex.Replace(title, @"\s*[\(\[（【].*?[\)\]）】]\s*", " ");
-        Add(withoutBrackets);
-
-        // Unbracketed featuring credits: "Song feat. X".
-        string withoutFeaturing = Regex.Replace(withoutBrackets, @"\s+(?:feat\.?|ft\.?|featuring)\s+.*$", string.Empty, RegexOptions.IgnoreCase);
-        Add(withoutFeaturing);
-
-        // Apple Music appends a version marker: "Song - Remastered 2011", "Song - Live", "Song - Single".
-        Add(Regex.Replace(withoutFeaturing, @"\s+[-–—]\s+.*$", string.Empty));
-        Add(Regex.Replace(withoutFeaturing, @"\s*[-–—]?\s*(?:remaster(?:ed)?|deluxe|expanded|anniversary|single|ep|live|radio edit|edit|mix|version)\b.*$", string.Empty, RegexOptions.IgnoreCase));
-
-        return variants.Take(4).ToList();
-    }
-
-    private static string TrimDecorations(string value) =>
-        value.Trim(' ', '-', '–', '—', '"', '\'', '\u201C', '\u201D', '\u2018', '\u2019', '《', '》');
 
     private static List<string> BuildArtistVariants(string artist)
     {
@@ -1105,15 +863,10 @@ public sealed class LyricsService
 
         // "A & B", "A, B", "A、B", "A feat. B": providers usually index the main credit only.
         // "/" is intentionally not a separator so band names such as AC/DC survive.
-        string primary = Regex.Split(artist, @"\s*(?:,|&|;|、|／|\+|\bfeat\.?|\bft\.?|\bfeaturing\b|\bwith\b|\bx\b|\bvs\.?\b)\s*", RegexOptions.IgnoreCase)[0];
+        string primary = Regex.Split(artist, @"\s*(?:,|&|;|、|／|(?<!\b[A-Z]{2})/|\+|\bfeat\.?|\bft\.?|\bfeaturing\b|\bwith\b|\bx\b|\bvs\.?\b)\s*", RegexOptions.IgnoreCase)[0];
         Add(primary);
 
-        if (variants.Count == 0) variants.Add(string.Empty);
-        var bounded = variants.Take(4).ToList();
-        // Last resort when the reported artist is unusable (billing strings, remix credits…):
-        // providers are then searched by title only and the hit is scored by title + duration.
-        if (bounded[^1] != string.Empty) bounded.Add(string.Empty);
-        return bounded;
+        return variants.Take(4).ToList();
     }
 
     private static string CollapseWhitespace(string value) => Regex.Replace(value, @"\s+", " ").Trim();
@@ -1219,7 +972,7 @@ public sealed class LyricsService
         handler.SslOptions.EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13;
         var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(12) };
         // LRCLIB asks clients to identify themselves; generic agents are rate limited harder.
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("MusicFloat/14.77 (https://github.com/QPONH/Apple-Music-Hotkeys)");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd($"MusicFloat/{LyricsServiceBuild} (https://github.com/QPONH/Apple-Music-Hotkeys)");
         client.DefaultRequestHeaders.Accept.ParseAdd("application/json");
         return client;
     }
@@ -1270,37 +1023,51 @@ public sealed class LyricsService
         try
         {
             bool failed = false;
+            LrcLibResponse? alternate = null;
             (string title, string artist) = candidates[0];
 
             if (!string.IsNullOrWhiteSpace(artist))
             {
                 (LrcLibResponse? exact, bool exactFailed) = await LrclibGetAsync(title, artist, album, duration, token);
                 failed |= exactFailed;
-                if (exact is not null) return (exact, false);
+                if (ExactResponse(exact, title, artist, album, duration))
+                {
+                    if (string.IsNullOrWhiteSpace(album) || string.IsNullOrWhiteSpace(exact!.AlbumName) || AlbumMatch(album, exact.AlbumName)) return (exact, false);
+                    alternate ??= exact;
+                }
 
                 bool narrowed = duration > TimeSpan.Zero || !string.IsNullOrWhiteSpace(album);
-                if (narrowed)
+                if (narrowed && alternate == null)
                 {
                     // Duration or album from SMTC is sometimes just wrong enough to 404 an exact hit.
                     (LrcLibResponse? broad, bool broadFailed) = await LrclibGetAsync(title, artist, string.Empty, TimeSpan.Zero, token);
                     failed |= broadFailed;
-                    if (broad is not null) return (broad, false);
+                    if (ExactResponse(broad, title, artist, album, duration))
+                    {
+                        if (string.IsNullOrWhiteSpace(album) || AlbumMatch(album, broad!.AlbumName)) return (broad, false);
+                        alternate = broad;
+                    }
                 }
             }
 
             (LrcLibResponse? searched, bool searchFailed) = await SearchLrclibAsync(title, artist, album, duration, token);
             failed |= searchFailed;
-            if (searched is not null) return (searched, false);
+            if (searched != null || alternate != null)
+                return (PickBest(new[] { searched, alternate }.OfType<LrcLibResponse>().ToList(), title, artist, album, duration), false);
 
             for (int i = 1; i < Math.Min(3, candidates.Count); i++)
             {
                 if (string.IsNullOrWhiteSpace(candidates[i].Artist)) continue;
                 (LrcLibResponse? alt, bool altFailed) = await LrclibGetAsync(candidates[i].Title, candidates[i].Artist, string.Empty, TimeSpan.Zero, token);
                 failed |= altFailed;
-                if (alt is not null) return (alt, false);
+                if (ExactResponse(alt, title, artist, album, duration))
+                {
+                    if (string.IsNullOrWhiteSpace(album) || AlbumMatch(album, alt!.AlbumName)) return (alt, false);
+                    alternate ??= alt;
+                }
             }
 
-            return (null, failed);
+            return (alternate, failed);
         }
         catch (Exception ex) when (!token.IsCancellationRequested)
         {
@@ -1320,7 +1087,7 @@ public sealed class LyricsService
         if (!exact.IsSuccessStatusCode) return (null, IsRetriableStatus(exact.StatusCode));
 
         LrcLibResponse? exactResult = await exact.Content.ReadFromJsonAsync<LrcLibResponse>(token);
-        return HasLyrics(exactResult) ? (exactResult, false) : (null, false);
+        return exactResult?.Instrumental == true || HasLyrics(exactResult) ? (exactResult, false) : (null, false);
     }
 
     /// <summary>
@@ -1348,114 +1115,24 @@ public sealed class LyricsService
             }
 
             List<LrcLibResponse>? results = await response.Content.ReadFromJsonAsync<List<LrcLibResponse>>(token);
-            LrcLibResponse? best = PickBest(results, title, artist, duration);
+            LrcLibResponse? best = PickBest(results, title, artist, album, duration);
             if (best is not null) return (best, false);
         }
 
         return (null, failed);
     }
 
-    private static double? ScoreCandidate(string wantedTitle, string wantedArtist, string itemTitle,
-        string itemArtist, double? durationDiff) =>
-        ScoreCandidate(wantedTitle, itemTitle, MatchesText(itemArtist, wantedArtist), durationDiff);
-
-    /// <summary>
-    /// Edition labels that make an entry a *different recording* from the one playing. When the entry
-    /// carries one and the reported title does not, it is a cover / translation / karaoke take: using
-    /// its lyrics shows a different language over the original audio (the reported case was the
-    /// NetEase entry「Override (English Cover) / 吉田夜世, Will Stetson」for the Japanese original).
-    /// </summary>
-    private static readonly string[] EditionMarkers =
-    {
-        "cover", "englishver", "japanesever", "chineseversion", "koreanver",
-        "翻唱", "翻自", "填词", "填詞", "翻译", "翻譯", "カバー", "歌ってみた", "offvocal", "karaoke", "インスト"
-    };
-
-    /// <summary>
-    /// Same as <see cref="NormalizeForCompare"/> but keeps the text inside brackets, because edition
-    /// labels live there: "Override (English Cover)" must still be recognisable as a cover.
-    /// </summary>
     private static string NormalizeKeepingBrackets(string? value)
     {
         if (string.IsNullOrWhiteSpace(value)) return string.Empty;
         return Regex.Replace(value.ToLowerInvariant(), @"[^\p{L}\p{N}]+", string.Empty);
     }
 
-    private static bool HasForeignEdition(string itemTitle, string wantedTitle)
-    {
-        foreach (string marker in EditionMarkers)
-        {
-            if (itemTitle.Contains(marker, StringComparison.Ordinal) && !wantedTitle.Contains(marker, StringComparison.Ordinal))
-                return true;
-        }
-        return false;
-    }
-
-    private static double? ScoreCandidate(string wantedTitle, string itemTitle, bool artistMatch, double? durationDiff)
-    {
-        bool titleExact = wantedTitle.Length > 0 && itemTitle == wantedTitle;
-        bool titleMatches = titleExact || TitleMatches(itemTitle, wantedTitle);
-
-        // A localized catalogue entry keeps the artist and the length but translates the title: the
-        // track Apple Music calls "Magic Maid (feat. KASANE TETO)" is indexed by the Chinese
-        // providers as「マジック・メイド (feat. 重音テト)」. Such a hit is only accepted when the two
-        // titles use different scripts, the artist agrees and the length is within a few seconds, so
-        // an unrelated track of the same artist cannot slip through.
-        bool translatedTitle = !titleMatches && artistMatch
-            && durationDiff is double drift && drift <= 3.0
-            && IsLocalizedPair(wantedTitle, itemTitle);
-        if (!titleMatches && !translatedTitle) return null;
-        if (!IsPlausibleHit(true, artistMatch, durationDiff)) return null;
-
-        double score = (titleExact ? -8 : titleMatches ? -3 : 0) + (artistMatch ? -4 : 6);
-        // The length is the only signal that separates the album take from a radio edit, a live
-        // version or a remix, so it outweighs the title/artist terms instead of nudging them.
-        return durationDiff is double diff ? score + Math.Min(diff, 30) * 0.5 : score;
-    }
-
-    /// <summary>
-    /// Title comparison for a search hit. Only an exact match or a prefix relation counts
-    /// ("Thriller" vs "thriller25thanniversary" is the same song in another edition). Mere
-    /// containment does not: NetEase carries mashup entries such as "Beat It Thriller
-    /// (25th Anniversary Remix)", and accepting those made Thriller play Beat It's lyrics.
-    /// </summary>
-    private static bool TitleMatches(string candidate, string wanted)
-    {
-        if (candidate.Length == 0 || wanted.Length == 0) return false;
-        if (candidate == wanted) return true;
-        return candidate.StartsWith(wanted, StringComparison.Ordinal)
-            || wanted.StartsWith(candidate, StringComparison.Ordinal);
-    }
-
-    private static bool MatchesText(string candidate, string wanted) =>
-        candidate.Length > 0 && wanted.Length > 0 && (candidate == wanted
-            || candidate.Contains(wanted, StringComparison.Ordinal)
-            || wanted.Contains(candidate, StringComparison.Ordinal));
-
-    /// <summary>
-    /// A hit is accepted when the title agrees and either the artist agrees or the length matches.
-    /// When the length is known it is a hard constraint: the same artist/title also exists as radio
-    /// edits, live takes and remixes, and accepting one of those produced lyrics that stop or drift
-    /// halfway through the real song.
-    /// </summary>
-    private static bool IsPlausibleHit(bool titleMatches, bool artistMatches, double? durationDiff)
-    {
-        if (!titleMatches) return false;
-        if (durationDiff is double difference)
-            return difference <= (artistMatches ? MaxDurationDriftSeconds : 2.5);
-        return artistMatches;
-    }
-
-    /// <summary>How far a catalogue entry's length may be from the playing track and still be the same recording.</summary>
-    private const double MaxDurationDriftSeconds = 5.0;
-
-    /// <summary>Picks the closest hit by title, artist and duration instead of the first row.</summary>
-    private static LrcLibResponse? PickBest(List<LrcLibResponse>? results, string title, string artist, TimeSpan duration)
+    private static LrcLibResponse? PickBest(List<LrcLibResponse>? results, string title, string artist, string album, TimeSpan duration)
     {
         if (results is null || results.Count == 0) return null;
 
-        string wantedTitle = NormalizeForCompare(title);
-        string wantedArtist = NormalizeForCompare(artist);
+
         double wantedSeconds = duration.TotalSeconds;
 
         LrcLibResponse? best = null;
@@ -1463,14 +1140,15 @@ public sealed class LyricsService
 
         foreach (LrcLibResponse item in results)
         {
-            if (!HasLyrics(item)) continue;
+            if (!HasLyrics(item) && !item.Instrumental) continue;
+            if (LooksRomanized(item.SyncedLyrics ?? item.PlainLyrics)) continue;
+            if (item.SyncedLyrics != null && !HeaderMatches(title, artist, item.SyncedLyrics)) continue;
 
-            string itemTitle = NormalizeForCompare(item.TrackName);
-            string itemArtist = NormalizeForCompare(item.ArtistName);
+
 
             double? durationDiff = wantedSeconds >= 5 && item.Duration is > 0
                 ? Math.Abs(item.Duration.Value - wantedSeconds) : null;
-            double? score = ScoreCandidate(wantedTitle, wantedArtist, itemTitle, itemArtist, durationDiff);
+            double? score = ScoreCandidate(title, artist, item.TrackName, item.ArtistName, durationDiff, album, item.AlbumName);
             if (score is not double candidateScore) continue;
 
             if (candidateScore < bestScore)
@@ -1492,7 +1170,7 @@ public sealed class LyricsService
     #region NetEase / KuGou / lyrics.ovh fallbacks
 
     private static async Task<(LrcLibResponse? Data, bool Failed)> TryNeteaseCandidatesAsync(
-        IReadOnlyList<(string Title, string Artist)> candidates, TimeSpan duration, bool preferTranslation,
+        IReadOnlyList<(string Title, string Artist)> candidates, string album, TimeSpan duration, bool preferTranslation,
         CancellationToken token)
     {
         // NetEase rate-limits anonymous clients. Hammering it after a failure (the overlay retries
@@ -1506,7 +1184,7 @@ public sealed class LyricsService
             foreach ((string title, string artist) in candidates)
             {
                 if (tried++ >= 2) break;
-                (LrcLibResponse? data, bool callFailed) = await TryNeteaseAsync(title, artist, duration, preferTranslation, token);
+                (LrcLibResponse? data, bool callFailed) = await TryNeteaseAsync(title, artist, album, duration, preferTranslation, token);
                 failed |= callFailed;
                 if (data is not null)
                 {
@@ -1532,7 +1210,7 @@ public sealed class LyricsService
     private static DateTime _kuwoCooldownUntil;
 
     private static async Task<(LrcLibResponse? Data, bool Failed)> TryNeteaseAsync(
-        string title, string artist, TimeSpan duration, bool preferTranslation, CancellationToken token)
+        string title, string artist, string album, TimeSpan duration, bool preferTranslation, CancellationToken token)
     {
         bool failed = false;
         // "(feat. 初音ミク)", "(Live)" and "- Single" decorations make the NetEase search miss the
@@ -1563,7 +1241,7 @@ public sealed class LyricsService
             LrcLibResponse? kanaComplete = null;
             LrcLibResponse? incompleteTranslated = null;
             LrcLibResponse? anyFallback = null;
-            foreach (NeteaseSong song in RankNeteaseSongs(results?.Result?.Songs, title, artist, duration))
+            foreach (NeteaseSong song in RankNeteaseSongs(results?.Result?.Songs, title, artist, album, duration))
             {
                 // The lyric endpoint is mirrored on several NetEase hosts. A single blocked host (the
                 // failure seen in the field is a TLS reset on music.163.com) must not cost the lyrics.
@@ -1584,7 +1262,9 @@ public sealed class LyricsService
 
                 string? synced = data?.Lrc?.Lyric;
                 if (string.IsNullOrWhiteSpace(synced)) continue;
-
+                if (!HeaderMatches(title, artist, synced)) continue;
+                if (Regex.IsMatch(synced, @"(?i)^(?:\[[^\]]+\]\s*)*(?:纯音乐[，, ]*请欣赏|純音樂[，, ]*請欣賞|instrumental)\s*$"))
+                    return (new LrcLibResponse { Instrumental = true }, false);
                 var response = new LrcLibResponse
                 {
                     TrackName = title,
@@ -1598,8 +1278,13 @@ public sealed class LyricsService
                 };
                 // Several entries can share title/artist/duration. Preference: complete + translated,
                 // complete, translated, anything — an entry for a shorter edit stops halfway.
+                if (!HeaderMatches(title, artist, synced)) continue;
                 bool complete = LrcCoversTrack(synced, duration);
-                bool translated = !string.IsNullOrWhiteSpace(response.TranslationLyrics);
+                if (LooksRomanized(synced)) continue;
+                bool translated = !string.IsNullOrWhiteSpace(response.TranslationLyrics) &&
+                    (!ContainsKanaText(synced) || Han(response.TranslationLyrics));
+                if (complete && AlbumMatch(album, song.AlbumName) && (translated || !preferTranslation))
+                    return (response, false);
                 bool kana = ContainsKanaText(synced);
                 if (complete && kana && (!preferTranslation || translated)) return (response, false);
                 if (complete && kana) kanaComplete ??= response;
@@ -1644,7 +1329,7 @@ public sealed class LyricsService
         // credit is used, exactly like the KuGou provider already did.
         string leadArtist = Regex.Split(artist, @"\s+[—–]\s+|\s+-\s+")[0].Trim();
         string coreArtist = Regex.Split(leadArtist,
-            @"\s*(?:,|&|;|、|／|\+|\bfeat\.?|\bft\.?|\bfeaturing\b|\bwith\b|\bx\b|\bvs\.?\b)\s*",
+            @"\s*(?:,|&|;|、|／|(?<!\b[A-Z]{2})/|\+|\bfeat\.?|\bft\.?|\bfeaturing\b|\bwith\b|\bx\b|\bvs\.?\b)\s*",
             RegexOptions.IgnoreCase)[0].Trim();
 
         var texts = new List<string>();
@@ -1700,27 +1385,30 @@ public sealed class LyricsService
     /// several entries for the same track (duplicates, re-releases) and only some of them carry a
     /// lyric, so the caller walks the list until it finds one with content and a translation.
     /// </summary>
-    private static List<NeteaseSong> RankNeteaseSongs(List<NeteaseSong>? songs, string title, string artist, TimeSpan duration)
+    private static List<NeteaseSong> RankNeteaseSongs(List<NeteaseSong>? songs, string title, string artist, string album, TimeSpan duration)
     {
         var ranked = new List<(NeteaseSong Song, double Score)>();
         if (songs is null || songs.Count == 0) return new List<NeteaseSong>();
 
-        string wantedTitle = NormalizeForCompare(title);
-        string wantedArtist = NormalizeForCompare(artist);
+
         double wantedSeconds = duration.TotalSeconds;
 
         foreach (NeteaseSong song in songs)
         {
             if (song.Id <= 0) continue;
 
-            string itemTitle = NormalizeForCompare(song.Name);
             // Bracket contents are stripped by NormalizeForCompare, so an edition label such as
             // "Override (English Cover)" would otherwise look identical to the original title.
-            if (HasForeignEdition(NormalizeKeepingBrackets(song.Name), NormalizeKeepingBrackets(title))) continue;
-            bool artistMatch = song.ArtistList?.Any(a => MatchesText(NormalizeForCompare(a.Name), wantedArtist)) == true;
+            string? lead = song.ArtistList is { Count: > 0 } credits ? string.Join(", ", credits.Select(a => a.Name)) : null;
             double? durationDiff = wantedSeconds >= 5 && song.LengthMs is > 0
                 ? Math.Abs(song.LengthMs.Value / 1000d - wantedSeconds) : null;
-            double? score = ScoreCandidate(wantedTitle, itemTitle, artistMatch, durationDiff);
+            var name = song.Name;
+            if (!TitleMatches(title, name) && durationDiff is <= 1.5 && !Edition.IsMatch(name ?? "")
+                && !Edition.IsMatch(title) && !Instrumental(name ?? "") &&
+                new[] { song.Alias, song.Translations, song.TransNames }.OfType<string[]>()
+                    .SelectMany(x => x).Any(alias => TitleMatches(title, alias)))
+                name = title;
+            double? score = ScoreCandidate(title, artist, name, lead, durationDiff, album, song.AlbumName);
             if (score is not double candidateScore) continue;
             ranked.Add((song, candidateScore));
         }
@@ -1786,6 +1474,10 @@ public sealed class LyricsService
                 foreach (JsonElement candidate in candidates.EnumerateArray())
                 {
                     if (candidate.ValueKind != JsonValueKind.Object) continue;
+                    string lyricTitle = FirstString(candidate, "song", "songname");
+                    string lyricArtist = FirstString(candidate, "singer", "artist");
+                    if (lyricTitle.Length > 0 && SongName(lyricTitle) != SongName(title) ||
+                        lyricArtist.Length > 0 && !ArtistMatches(searchArtist, lyricArtist)) continue;
                     string id = candidate.TryGetProperty("id", out JsonElement idElement) ? idElement.ToString() : string.Empty;
                     string accessKey = candidate.TryGetProperty("accesskey", out JsonElement keyElement) ? keyElement.GetString() ?? string.Empty : string.Empty;
                     if (id.Length == 0 || accessKey.Length == 0) continue;
@@ -1895,8 +1587,8 @@ public sealed class LyricsService
     /// </summary>
     private static List<long> RankKuwoSongIds(string json, string title, string artist, TimeSpan duration)
     {
-        string wantedTitle = NormalizeForCompare(title);
-        string wantedArtist = NormalizeForCompare(artist);
+
+
         double wantedSeconds = duration.TotalSeconds;
 
         var ranked = new List<(long Id, double Score)>();
@@ -1912,11 +1604,9 @@ public sealed class LyricsService
                 NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed) ? parsed : 0;
             if (name.Length == 0 || !rid.StartsWith("MUSIC_", StringComparison.OrdinalIgnoreCase)) continue;
             if (!long.TryParse(rid["MUSIC_".Length..], out long id)) continue;
-            if (HasForeignEdition(NormalizeKeepingBrackets(name), NormalizeKeepingBrackets(title))) continue;
 
             double? difference = wantedSeconds >= 5 && seconds > 0 ? Math.Abs(seconds - wantedSeconds) : null;
-            double? score = ScoreCandidate(wantedTitle, wantedArtist, NormalizeForCompare(name),
-                NormalizeForCompare(singer), difference);
+            double? score = ScoreCandidate(title, artist, name, singer, difference);
             if (score is not double value) continue;
             ranked.Add((id, value));
         }
@@ -2023,215 +1713,6 @@ public sealed class LyricsService
         return builder.Length == 0 ? null : builder.ToString();
     }
 
-    /// <summary>
-    /// QQ Music (QQ 音乐): the only other mainland-reachable provider that returns a timestamped
-    /// translation (<c>trans</c>) next to the original lyric. Both endpoints require a y.qq.com
-    /// referer, otherwise they answer "禁止跨域访问".
-    /// </summary>
-    private static async Task<(LrcLibResponse? Data, bool Failed)> TryQQMusicAsync(
-        IReadOnlyList<(string Title, string Artist)> candidates, TimeSpan duration, CancellationToken token)
-    {
-        try
-        {
-            bool failed = false;
-            int tried = 0;
-            foreach ((string title, string artist) in candidates)
-            {
-                if (tried++ >= 1) break;
-                (LrcLibResponse? data, bool callFailed) = await TryQQMusicCandidateAsync(title, artist, duration, token);
-                failed |= callFailed;
-                if (data is not null) return (data, false);
-            }
-            return (null, failed);
-        }
-        catch (Exception ex) when (!token.IsCancellationRequested)
-        {
-            CrashLog.Write(ex, "Lyrics:QQMusic");
-            return (null, true);
-        }
-    }
-
-    private static async Task<(LrcLibResponse? Data, bool Failed)> TryQQMusicCandidateAsync(
-        string title, string artist, TimeSpan duration, CancellationToken token)
-    {
-        string keyword = string.IsNullOrWhiteSpace(artist) ? title : $"{title} {artist}";
-        string searchUrl = "https://c.y.qq.com/soso/fcgi-bin/client_search_cp?format=json&cr=1&gtk=5381&t=0&aggr=1&lossless=0&flag_qc=0&p=1&n=10&w="
-            + Uri.EscapeDataString(keyword);
-        using HttpResponseMessage search = await SendAsync(() => QQMusicRequest(searchUrl), token);
-        if (!search.IsSuccessStatusCode) return (null, IsRetriableStatus(search.StatusCode));
-
-        QqSearchResponse? payload = await search.Content.ReadFromJsonAsync<QqSearchResponse>(token);
-        string? songMid = PickQqSongMid(payload, title, artist, duration);
-        if (songMid is null)
-        {
-            CrashLog.WriteNote("LyricsQQ", $"no match for {title} | {artist} ({payload?.Data?.Song?.List?.Count ?? 0} candidates)");
-            return (null, false);
-        }
-
-        // Two documented spellings of the same lyric endpoint; the first is what the web player uses.
-        // The extra parameters mirror the web player request, which the endpoint validates.
-        const string webArgs = "&format=json&nobase64=1&gtk=5381&loginUin=0&hostUin=0&platform=yqq&needNewCode=0";
-        string[] lyricUrls =
-        {
-            $"https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid={Uri.EscapeDataString(songMid)}{webArgs}",
-            $"https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric.fcg?songmid={Uri.EscapeDataString(songMid)}{webArgs}"
-        };
-        foreach (string lyricUrl in lyricUrls)
-        {
-            using HttpResponseMessage lyric = await SendAsync(() => QQMusicRequest(lyricUrl), token);
-            if (!lyric.IsSuccessStatusCode)
-            {
-                CrashLog.WriteNote("LyricsQQ", $"lyric http {(int)lyric.StatusCode} for {title}");
-                continue;
-            }
-
-            QqLyricResponse? data = await lyric.Content.ReadFromJsonAsync<QqLyricResponse>(token);
-            string? synced = HtmlDecode(data?.Lyric ?? string.Empty);
-            if (string.IsNullOrWhiteSpace(synced))
-            {
-                CrashLog.WriteNote("LyricsQQ", $"no lyric payload for {title} (mid={songMid})");
-                continue;
-            }
-
-            string translation = HtmlDecode(data?.Trans ?? string.Empty);
-            if (translation.Length == 0)
-                CrashLog.WriteNote("LyricsQQ", $"lyric without translation for {title} (mid={songMid})");
-            return (new LrcLibResponse
-            {
-                TrackName = title,
-                ArtistName = artist,
-                SyncedLyrics = synced,
-                TranslationLyrics = translation.Length == 0 ? null : translation
-            }, false);
-        }
-        return (null, false);
-    }
-
-    private static string? PickQqSongMid(QqSearchResponse? payload, string title, string artist, TimeSpan duration)
-    {
-        List<QqSong>? songs = payload?.Data?.Song?.List;
-        if (songs is null || songs.Count == 0) return null;
-
-        string wantedTitle = NormalizeForCompare(title);
-        string wantedArtist = NormalizeForCompare(artist);
-        double wantedSeconds = duration.TotalSeconds;
-
-        double bestScore = double.MaxValue;
-        string? bestMid = null;
-        foreach (QqSong song in songs)
-        {
-            if (string.IsNullOrWhiteSpace(song.SongMid) || string.IsNullOrWhiteSpace(song.SongName)) continue;
-            bool artistMatch = song.Singers?.Any(s => MatchesText(NormalizeForCompare(s.Name ?? string.Empty), wantedArtist)) == true;
-            double? difference = wantedSeconds >= 5 && song.Interval > 0 ? Math.Abs(song.Interval - wantedSeconds) : null;
-            double? score = ScoreCandidate(wantedTitle, NormalizeForCompare(song.SongName), artistMatch, difference);
-            if (score is not double value || value >= bestScore) continue;
-            bestScore = value;
-            bestMid = song.SongMid;
-        }
-        return bestMid;
-    }
-
-    private static HttpRequestMessage QQMusicRequest(string url)
-    {
-        var request = new HttpRequestMessage(HttpMethod.Get, url);
-        request.Headers.TryAddWithoutValidation("User-Agent", BrowserUserAgent);
-        request.Headers.Referrer = new Uri("https://y.qq.com/");
-        return request;
-    }
-
-    /// <summary>
-    /// Aggregator endpoint that proxies the NetEase catalogue (search + lyric with translation) and
-    /// is reachable from mainland China even when <c>music.163.com</c> itself is blocked or throttled.
-    /// It is the only source that reliably returns a translation for international tracks, so it is
-    /// queried whenever the caller wants one.
-    /// </summary>
-    private static async Task<(LrcLibResponse? Data, bool Failed)> TryAggregatorAsync(
-        IReadOnlyList<(string Title, string Artist)> candidates, TimeSpan duration, CancellationToken token)
-    {
-        try
-        {
-            bool failed = false;
-            int tried = 0;
-            foreach ((string title, string artist) in candidates)
-            {
-                if (tried++ >= 1) break;
-                (LrcLibResponse? data, bool callFailed) = await TryAggregatorCandidateAsync(title, artist, duration, token);
-                failed |= callFailed;
-                if (data is not null) return (data, false);
-            }
-            return (null, failed);
-        }
-        catch (Exception ex) when (!token.IsCancellationRequested)
-        {
-            CrashLog.Write(ex, "Lyrics:Aggregator");
-            return (null, true);
-        }
-    }
-
-    private static async Task<(LrcLibResponse? Data, bool Failed)> TryAggregatorCandidateAsync(
-        string title, string artist, TimeSpan duration, CancellationToken token)
-    {
-        string keyword = string.IsNullOrWhiteSpace(artist) ? title : $"{title} {artist}";
-        string searchUrl = "https://music-api.gdstudio.xyz/api.php?types=search&source=netease&count=10&name="
-            + Uri.EscapeDataString(keyword);
-        using HttpResponseMessage search = await SendAsync(() => BrowserRequest(searchUrl), token);
-        if (!search.IsSuccessStatusCode) return (null, IsRetriableStatus(search.StatusCode));
-
-        List<AggregatorSong>? songs = await search.Content.ReadFromJsonAsync<List<AggregatorSong>>(token);
-        string? lyricId = PickAggregatorSong(songs, title, artist);
-        if (lyricId is null)
-        {
-            CrashLog.WriteNote("LyricsAggregator", $"no match for {title} | {artist} ({songs?.Count ?? 0} candidates)");
-            return (null, false);
-        }
-
-        string lyricUrl = "https://music-api.gdstudio.xyz/api.php?types=lyric&source=netease&id="
-            + Uri.EscapeDataString(lyricId);
-        using HttpResponseMessage lyric = await SendAsync(() => BrowserRequest(lyricUrl), token);
-        if (!lyric.IsSuccessStatusCode) return (null, IsRetriableStatus(lyric.StatusCode));
-
-        AggregatorLyric? data = await lyric.Content.ReadFromJsonAsync<AggregatorLyric>(token);
-        string? synced = data?.Lyric;
-        if (string.IsNullOrWhiteSpace(synced)) return (null, false);
-        string? translation = string.IsNullOrWhiteSpace(data?.TLyric) ? null : data.TLyric;
-        return (new LrcLibResponse
-        {
-            TrackName = title,
-            ArtistName = artist,
-            SyncedLyrics = synced,
-            TranslationLyrics = translation
-        }, false);
-    }
-
-    private static string? PickAggregatorSong(List<AggregatorSong>? songs, string title, string artist)
-    {
-        if (songs is null || songs.Count == 0) return null;
-
-        string wantedTitle = NormalizeForCompare(title);
-        string wantedArtist = NormalizeForCompare(artist);
-        double bestScore = double.MaxValue;
-        string? bestId = null;
-        foreach (AggregatorSong song in songs)
-        {
-            string id = song.LyricId ?? song.Id ?? string.Empty;
-            if (id.Length == 0 || string.IsNullOrWhiteSpace(song.Name)) continue;
-
-            string itemTitle = NormalizeForCompare(song.Name);
-            bool titleExact = itemTitle == wantedTitle;
-            if (!titleExact && !MatchesText(itemTitle, wantedTitle)) continue;
-            bool artistMatch = wantedArtist.Length == 0
-                || song.Artist?.Any(name => MatchesText(NormalizeForCompare(name ?? string.Empty), wantedArtist)) == true;
-            // No duration in this payload, so an artist match is what makes the pick trustworthy.
-            if (!artistMatch) continue;
-
-            double score = titleExact ? -8 : -3;
-            if (score >= bestScore) continue;
-            bestScore = score;
-            bestId = id;
-        }
-        return bestId;
-    }
-
     private readonly record struct KugouHit(string Hash, string Song, string Singer, double DurationSeconds);
 
     private static List<KugouHit> ReadKugouHits(string json)
@@ -2267,18 +1748,16 @@ public sealed class LyricsService
         var ranked = new List<(KugouHit Hit, double Score)>();
         if (hits.Count == 0) return new List<KugouHit>();
 
-        string wantedTitle = NormalizeForCompare(title);
-        string wantedArtist = NormalizeForCompare(artist);
+
         double wantedSeconds = duration.TotalSeconds;
 
         foreach (KugouHit hit in hits)
         {
-            string itemTitle = NormalizeForCompare(hit.Song);
-            if (HasForeignEdition(NormalizeKeepingBrackets(hit.Song), NormalizeKeepingBrackets(title))) continue;
-            string itemArtist = NormalizeForCompare(hit.Singer);
+
+
             double? durationDiff = wantedSeconds >= 5 && hit.DurationSeconds > 0
                 ? Math.Abs(hit.DurationSeconds - wantedSeconds) : null;
-            double? score = ScoreCandidate(wantedTitle, wantedArtist, itemTitle, itemArtist, durationDiff);
+            double? score = ScoreCandidate(title, artist, hit.Song, hit.Singer, durationDiff);
             if (score is not double candidateScore) continue;
             ranked.Add((hit, candidateScore));
         }
@@ -2353,68 +1832,10 @@ public sealed class LyricsService
 
     #region parsing / helpers
 
-    /// <summary>
-    /// Parses NetEase's word-level lyric — "[lineStart,lineDuration](wordStart,wordDuration,0)char…" —
-    /// and starts a new line wherever the words pause. A provider line that merges several sung
-    /// sentences then becomes several timed lines, so the overlay advances sentence by sentence
-    /// instead of jumping a whole phrase at the line's start.
-    /// </summary>
-    private static List<LyricLine> ParseWordLevelLyrics(string payload)
-    {
-        const double SentencePauseMs = 700;
-        const double PunctuationPauseMs = 350;
-        const int MinSegmentChars = 4;
-        const string Punctuation = ",，.。!！?？;；、…—";
-
-        var result = new List<LyricLine>();
-        foreach (string rawLine in payload.Replace("\r", string.Empty).Split('\n'))
-        {
-            Match header = Regex.Match(rawLine, @"^\[(\d+),(\d+)\](.*)$");
-            if (!header.Success || !int.TryParse(header.Groups[1].Value, out int lineStartMs)) continue;
-
-            var segment = new System.Text.StringBuilder();
-            double segmentStartMs = lineStartMs;
-            double previousEndMs = lineStartMs;
-            bool first = true;
-
-            void Flush()
-            {
-                string text = segment.ToString().Trim();
-                segment.Clear();
-                if (text.Length == 0) return;
-                result.Add(new LyricLine(TimeSpan.FromMilliseconds(segmentStartMs), text));
-            }
-
-            foreach (Match word in Regex.Matches(header.Groups[3].Value, @"\((\d+),(\d+),\d+\)([^(]*)"))
-            {
-                if (!int.TryParse(word.Groups[1].Value, out int startMs)) continue;
-                _ = int.TryParse(word.Groups[2].Value, out int durationMs);
-                string text = word.Groups[3].Value;
-                if (text.Length == 0) continue;
-
-                if (!first)
-                {
-                    double gap = startMs - previousEndMs;
-                    char previous = segment.Length > 0 ? segment[segment.Length - 1] : ' ';
-                    bool afterPunctuation = Punctuation.Contains(previous);
-                    if ((gap > SentencePauseMs && segment.Length >= MinSegmentChars)
-                        || (gap > PunctuationPauseMs && afterPunctuation && segment.Length >= 2))
-                    {
-                        Flush();
-                        segmentStartMs = startMs;
-                    }
-                }
-
-                segment.Append(text);
-                previousEndMs = startMs + durationMs;
-                first = false;
-            }
-
-            Flush();
-        }
-
-        return result;
-    }
+    // [mm:ss], [mm:ss.xx] and [mm:ss:xx] (colon fraction, common in NetEase / KuGou LRC).
+    private static readonly Regex Timestamp = new(@"\[(\d{1,3}):(\d{1,2}(?:[.:]\d{1,4})?)\]");
+    // Enhanced LRC keeps word timings inside the text: "<00:12.34>word".
+    private static readonly Regex WordTiming = new(@"<\d{1,3}:\d{1,2}(?:[.:]\d{1,4})?>");
 
     private static List<LyricLine> ParseLrc(string lrc)
     {
@@ -2423,18 +1844,13 @@ public sealed class LyricsService
         Match offsetMatch = Regex.Match(lrc, @"\[offset:\s*([+-]?\d+)\s*\]", RegexOptions.IgnoreCase);
         if (offsetMatch.Success) int.TryParse(offsetMatch.Groups[1].Value, out offsetMilliseconds);
 
-        // [mm:ss], [mm:ss.xx] and [mm:ss:xx] (colon fraction, common in NetEase / KuGou LRC).
-        var timestamp = new Regex(@"\[(\d{1,3}):(\d{1,2}(?:[.:]\d{1,4})?)\]");
-        // Enhanced LRC keeps word timings inside the text: "<00:12.34>word".
-        var wordTiming = new Regex(@"<\d{1,3}:\d{1,2}(?:[.:]\d{1,4})?>");
-
         foreach (string raw in lrc.Replace("\r", string.Empty).Split('\n', StringSplitOptions.RemoveEmptyEntries))
         {
-            MatchCollection matches = timestamp.Matches(raw);
+            MatchCollection matches = Timestamp.Matches(raw);
             if (matches.Count == 0) continue;
 
-            string text = timestamp.Replace(raw, string.Empty);
-            text = wordTiming.Replace(text, string.Empty).Trim();
+            string text = Timestamp.Replace(raw, string.Empty);
+            text = WordTiming.Replace(text, string.Empty).Trim();
             if (string.IsNullOrEmpty(text)) continue;
 
             foreach (Match match in matches)
@@ -2513,19 +1929,6 @@ public sealed class LyricsService
     }
 
     /// <summary>True when the lyric contains kana, i.e. it is the Japanese original rather than a romanized or translated rendition.</summary>
-    private static bool ContainsKana(LyricsResult? lyrics)
-    {
-        if (lyrics is null) return false;
-        foreach (LyricLine line in lyrics.Lines)
-        {
-            foreach (char c in line.Text)
-            {
-                if (c >= '\u3040' && c <= '\u30ff') return true;
-            }
-        }
-        return false;
-    }
-
     private static bool ContainsCjk(string text)
     {
         foreach (char c in text)
@@ -2549,25 +1952,27 @@ public sealed class LyricsService
         // and keying on it would throw away a freshly cached result on the next tick.
         $"{title.Trim().ToLowerInvariant()}\n{(artist ?? string.Empty).Trim().ToLowerInvariant()}";
 
+    // Called under _cacheGate. Keep the FIFO in sync when a source is rejected or refreshed.
+    private bool RemoveCachedTrack(string key)
+    {
+        if (!_lyricsCache.Remove(key)) return false;
+        for (int count = _cacheOrder.Count; count > 0; count--)
+        {
+            string current = _cacheOrder.Dequeue();
+            if (current != key) _cacheOrder.Enqueue(current);
+        }
+        return true;
+    }
+
     private void Remember(string key, LyricsResult lyrics)
     {
         lock (_cacheGate)
         {
-            if (!_lyricsCache.ContainsKey(key))
-            {
-                _lyricsCache[key] = lyrics;
-                _cacheOrder.Enqueue(key);
-                while (_cacheOrder.Count > MaxCacheEntries)
-                {
-                    string oldestKey = _cacheOrder.Dequeue();
-                    if (!_cacheOrder.Contains(oldestKey)) _lyricsCache.Remove(oldestKey);
-                }
-            }
-            else
-            {
-                // Update the matching result without introducing a duplicate eviction entry.
-                _lyricsCache[key] = lyrics;
-            }
+            if (lyrics.Source is not null && _rejectedSources.TryGetValue(key, out var excluded)
+                && excluded.Contains(lyrics.Source)) return;
+            if (!_lyricsCache.ContainsKey(key)) _cacheOrder.Enqueue(key);
+            _lyricsCache[key] = lyrics;
+            while (_cacheOrder.Count > MaxCacheEntries) _lyricsCache.Remove(_cacheOrder.Dequeue());
         }
         SaveCacheToDisk();
     }
@@ -2579,13 +1984,11 @@ public sealed class LyricsService
 
     /// <summary>Track key → sources the user marked as wrong for that track.</summary>
     private readonly Dictionary<string, HashSet<string>> _rejectedSources = new(StringComparer.Ordinal);
-    private bool _blockedFileLoaded;
 
     private static string BlockedFilePath => Path.Combine(AppPaths.SettingsDirectory, "lyrics-blocked.json");
 
     private HashSet<string> GetRejectedSources(string cacheKey)
     {
-        LoadBlockedFromDisk();
         lock (_cacheGate)
             return _rejectedSources.TryGetValue(cacheKey, out HashSet<string>? sources)
                 ? new HashSet<string>(sources, StringComparer.Ordinal)
@@ -2597,8 +2000,6 @@ public sealed class LyricsService
 
     private void LoadBlockedFromDisk()
     {
-        if (_blockedFileLoaded) return;
-        _blockedFileLoaded = true;
         try
         {
             if (!File.Exists(BlockedFilePath)) return;
@@ -2628,7 +2029,9 @@ public sealed class LyricsService
                 foreach ((string key, string[] sources) in map)
                 {
                     if (string.IsNullOrWhiteSpace(key)) continue;
-                    _rejectedSources[key] = new HashSet<string>(sources ?? Array.Empty<string>(), StringComparer.Ordinal);
+                    var saved = new HashSet<string>(sources ?? Array.Empty<string>(), StringComparer.Ordinal);
+                    saved.IntersectWith(AllProviderNames);
+                    if (saved.Count > 0) _rejectedSources[key] = saved;
                 }
             }
         }
@@ -2646,7 +2049,6 @@ public sealed class LyricsService
     {
         string key = BuildCacheKey(CleanMetadata(title), CleanMetadata(artist));
         string victim = string.IsNullOrWhiteSpace(source) ? "unknown" : source!;
-        LoadBlockedFromDisk();
 
         bool exhausted;
         lock (_cacheGate)
@@ -2659,7 +2061,7 @@ public sealed class LyricsService
             sources.Add(victim);
             exhausted = sources.Count >= AllProviderNames.Length;
             // Drop the stored answer so the next lookup really asks the remaining sources.
-            _lyricsCache.Remove(key);
+            RemoveCachedTrack(key);
         }
 
         SaveBlockedToDisk();
@@ -2671,7 +2073,6 @@ public sealed class LyricsService
     /// <summary>Tracks that are completely suppressed (every source rejected), for the settings list.</summary>
     public IReadOnlyList<string> GetSuppressedTracks()
     {
-        LoadBlockedFromDisk();
         lock (_cacheGate)
             return _rejectedSources
                 .Where(pair => pair.Value.Count >= AllProviderNames.Length)
@@ -2682,7 +2083,6 @@ public sealed class LyricsService
     /// <summary>All tracked keys with their rejected sources, for the settings list.</summary>
     public IReadOnlyDictionary<string, IReadOnlyList<string>> GetRejectedMap()
     {
-        LoadBlockedFromDisk();
         lock (_cacheGate)
             return _rejectedSources.ToDictionary(
                 pair => pair.Key,
@@ -2694,7 +2094,6 @@ public sealed class LyricsService
     public void UnblockTrack(string key)
     {
         if (string.IsNullOrWhiteSpace(key)) return;
-        LoadBlockedFromDisk();
         bool removed;
         lock (_cacheGate) removed = _rejectedSources.Remove(key);
         if (!removed) return;
@@ -2734,31 +2133,44 @@ public sealed class LyricsService
     {
         lock (_cacheGate)
         {
-            if (_cacheFileLoaded) return;
-            _cacheFileLoaded = true;
-
             try
             {
                 if (!File.Exists(CacheFilePath)) return;
-                List<CachedLyrics>? entries = JsonSerializer.Deserialize<List<CachedLyrics>>(File.ReadAllText(CacheFilePath), CacheJsonOptions);
+                using var input = File.OpenRead(CacheFilePath);
+                var entries = JsonSerializer.Deserialize<List<CachedLyrics>>(input, CacheJsonOptions);
                 if (entries is null) return;
 
+                var policies = new Dictionary<string, string>();
                 // Oldest first so the eviction order below matches the original usage order.
                 foreach (CachedLyrics entry in entries.OfType<CachedLyrics>().OrderBy(entry => entry.UsedAt))
                 {
-                    if (entry.Schema < 5) continue;
+                    if (entry.Schema < 5 || (entry.Source != null && !AllProviderNames.Contains(entry.Source))) continue;
+                    if (entry.MatchPolicy is string policy)
+                    {
+                        int split = policy.IndexOf(':');
+                        if (split > 0)
+                        {
+                            string prefix = policy[..split];
+                            if (!policies.TryGetValue(prefix, out var order))
+                                policies[prefix] = order = string.Join('|', Order(prefix));
+                            entry.MatchPolicy = order + policy[split..];
+                        }
+                    }
                     if (string.IsNullOrWhiteSpace(entry.Key) || entry.Lines is null || entry.Lines.Count == 0) continue;
                     if (_lyricsCache.ContainsKey(entry.Key)) continue;
                     var lines = entry.Lines
                         .Where(line => line is not null && !string.IsNullOrWhiteSpace(line.Text)
                             && double.IsFinite(line.Start) && line.Start >= 0 && line.Start <= TimeSpan.FromDays(1).TotalSeconds)
-                        .Select(line => new LyricLine(TimeSpan.FromSeconds(line.Start), line.Text, line.Translation))
+                        .Select(line => new LyricLine(TimeSpan.FromSeconds(line.Start), line.Text, Useful(line.Text,line.Translation) ? line.Translation : null))
                         .OrderBy(line => line.Start)
                         .ToList();
                     // Old cache files may still hold credit-only payloads; they are not lyrics.
-                    lines = WithoutCreditLines(lines);
+                    lines = CollapseBilingual(WithoutCreditLines(lines));
                     if (lines.Count == 0) continue;
-                    _lyricsCache[entry.Key] = new LyricsResult(entry.Title, entry.Artist, lines, IsPlaceholderLyric(lines));
+                    if (_rejectedSources.TryGetValue(entry.Key, out var excluded)
+                        && (entry.Source is null || excluded.Contains(entry.Source))) continue;
+                    _lyricsCache[entry.Key] = new LyricsResult(entry.Title, entry.Artist, lines, IsPlaceholderLyric(lines),
+                        entry.Source, entry.MatchPolicy, entry.TranslationSource);
                     _cacheOrder.Enqueue(entry.Key);
                 }
 
@@ -2778,25 +2190,18 @@ public sealed class LyricsService
     /// </summary>
     public void ClearCache()
     {
-        lock (_cacheGate)
+        lock (_writeGate)
         {
-            _lyricsCache.Clear();
-            _cacheOrder.Clear();
+            lock (_cacheGate)
+            {
+                _cacheDirty = false;
+                _translations.Clear();
+                _lyricsCache.Clear();
+                _cacheOrder.Clear();
+            }
+            try { File.Delete(CacheFilePath); }
+            catch (Exception ex) { CrashLog.Write(ex, "Lyrics:CacheClear"); }
         }
-
-        // Stop the debounced writer from flushing the old snapshot back to disk.
-        Interlocked.Exchange(ref _cacheDirty, 0);
-        try
-        {
-            if (File.Exists(CacheFilePath)) File.Delete(CacheFilePath);
-        }
-        catch (Exception ex)
-        {
-            CrashLog.Write(ex, "Lyrics:CacheClear");
-        }
-
-        _cacheFileLoaded = false;
-        CrashLog.WriteNote("LyricsCache", "cleared");
     }
 
     /// <summary>Snapshot of the cached track keys (title/artist, lower-cased) for the playlist cache manager.</summary>
@@ -2806,7 +2211,7 @@ public sealed class LyricsService
     }
 
     /// <summary>Cache key for a track, so callers can tell whether its lyric is already stored.</summary>
-    public static string CacheKeyFor(string title, string artist) => BuildCacheKey(title, artist);
+    public static string CacheKeyFor(string title, string artist) => BuildCacheKey(CleanMetadata(title), CleanMetadata(artist));
 
     /// <summary>
     /// Drops every cached lyric whose key is not in <paramref name="keepKeys"/>. Used to prune the
@@ -2840,72 +2245,55 @@ public sealed class LyricsService
         return removed;
     }
 
-    /// <summary>
-    /// Requests a cache write. The playlist downloader calls this every few tracks so a long run
-    /// does not depend on progress made between the debounced writes.
-    /// </summary>
-    public void FlushCache() => SaveCacheToDisk();
-
-    /// <summary>
-    /// Coalesces cache writes, but snapshots only after the debounce interval. This avoids losing
-    /// lyrics learned during a quick sequence of track changes and keeps dictionary access safe.
-    /// </summary>
     private void SaveCacheToDisk()
     {
-        Interlocked.Exchange(ref _cacheDirty, 1);
-        if (Interlocked.CompareExchange(ref _cacheSaveQueued, 1, 0) != 0) return;
+        lock (_cacheGate)
+        {
+            _cacheDirty = true;
+            _saveTimer.Change(500, Timeout.Infinite);
+        }
+    }
 
-        _ = Task.Run(async () =>
+    // Serialize writes and clears. A delayed write must never resurrect a cleared cache.
+    public void FlushCache()
+    {
+        lock (_writeGate)
         {
             try
             {
-                do
+                List<(string Key, LyricsResult Value)> snapshot;
+                lock (_cacheGate)
                 {
-                    Interlocked.Exchange(ref _cacheDirty, 0);
-                    await Task.Delay(500).ConfigureAwait(false);
-                    List<CachedLyrics> snapshot;
-                    lock (_cacheGate)
-                    {
-                        var orderedKeys = _cacheOrder
-                            .Where(_lyricsCache.ContainsKey)
-                            .Distinct(StringComparer.Ordinal)
-                            .ToList();
-                        foreach (string key in _lyricsCache.Keys)
-                            if (!orderedKeys.Contains(key, StringComparer.Ordinal)) orderedKeys.Add(key);
-
-                        long baseTimestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-                        snapshot = orderedKeys.Select((key, index) =>
-                        {
-                            LyricsResult value = _lyricsCache[key];
-                            return new CachedLyrics
-                            {
-                                Key = key,
-                                Title = value.Title,
-                                Artist = value.Artist,
-                                UsedAt = baseTimestamp + index,
-                                Lines = value.Lines.Select(line => new CachedLine { Start = line.Start.TotalSeconds, Text = line.Text, Translation = line.Translation }).ToList()
-                            };
-                        }).ToList();
-                    }
-
-                    Directory.CreateDirectory(AppPaths.SettingsDirectory);
-                    string temporary = CacheFilePath + ".tmp";
-                    File.WriteAllText(temporary, JsonSerializer.Serialize(snapshot, CacheJsonOptions));
-                    File.Move(temporary, CacheFilePath, overwrite: true);
+                    if (!_cacheDirty) return;
+                    snapshot = _cacheOrder.Select(key => (key, _lyricsCache[key])).ToList();
+                    _cacheDirty = false;
                 }
-                while (Interlocked.Exchange(ref _cacheDirty, 0) == 1);
+                long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                var entries = snapshot.Select((item, index) => new CachedLyrics
+                {
+                    Key = item.Key,
+                    Title = item.Value.Title,
+                    Artist = item.Value.Artist,
+                    Source = item.Value.Source,
+                    MatchPolicy = item.Value.MatchPolicy, TranslationSource = item.Value.TranslationSource,
+                    UsedAt = now + index,
+                    Lines = item.Value.Lines.Select(line => new CachedLine
+                    {
+                        Start = line.Start.TotalSeconds, Text = line.Text, Translation = line.Translation
+                    }).ToList()
+                });
+                Directory.CreateDirectory(AppPaths.SettingsDirectory);
+                string temporary = CacheFilePath + ".tmp";
+                using (var file = File.Create(temporary))
+                    JsonSerializer.Serialize(file, entries, CacheJsonOptions);
+                File.Move(temporary, CacheFilePath, overwrite: true);
             }
             catch (Exception ex)
             {
+                lock (_cacheGate) _cacheDirty = true;
                 CrashLog.Write(ex, "Lyrics:CacheSave");
             }
-            finally
-            {
-                Interlocked.Exchange(ref _cacheSaveQueued, 0);
-                // Catch a write requested between the last dirty check and releasing the queue.
-                if (Interlocked.Exchange(ref _cacheDirty, 0) == 1) SaveCacheToDisk();
-            }
-        });
+        }
     }
 
     private sealed class CachedLyrics
@@ -2920,6 +2308,9 @@ public sealed class LyricsService
         public string Key { get; set; } = string.Empty;
         public string Title { get; set; } = string.Empty;
         public string Artist { get; set; } = string.Empty;
+        public string? Source { get; set; }
+        public string? MatchPolicy { get; set; }
+        public string? TranslationSource { get; set; }
         public long UsedAt { get; set; }
         public List<CachedLine> Lines { get; set; } = new();
     }
@@ -2939,9 +2330,11 @@ public sealed class LyricsService
 
     private sealed class LrcLibResponse
     {
+        [JsonPropertyName("albumName")] public string? AlbumName { get; set; }
         [JsonPropertyName("trackName")] public string? TrackName { get; set; }
         [JsonPropertyName("artistName")] public string? ArtistName { get; set; }
         [JsonPropertyName("duration")] public double? Duration { get; set; }
+        [JsonPropertyName("instrumental")] public bool Instrumental { get; set; }
         [JsonPropertyName("syncedLyrics")] public string? SyncedLyrics { get; set; }
         [JsonPropertyName("plainLyrics")] public string? PlainLyrics { get; set; }
         [JsonIgnore] public string? TranslationLyrics { get; set; }
@@ -2950,7 +2343,6 @@ public sealed class LyricsService
         /// <summary>Artist of the catalogue entry that produced this lyric, for the result log.</summary>
         [JsonIgnore] public string? SourceArtist { get; set; }
         /// <summary>NetEase's word-level lyric (yrc): per-word timings that allow sentence splitting.</summary>
-        [JsonIgnore] public string? WordLevelLyrics { get; set; }
     }
 
     private sealed class ItunesSearchResponse
@@ -2990,45 +2382,21 @@ public sealed class LyricsService
         [JsonPropertyName("name")] public string? Name { get; set; }
         [JsonPropertyName("duration")] public double? Duration { get; set; }
         [JsonPropertyName("dt")] public double? Dt { get; set; }
+        [JsonPropertyName("alias")] public string[]? Alias { get; set; }
+        [JsonPropertyName("tns")] public string[]? Translations { get; set; }
+        [JsonPropertyName("transNames")] public string[]? TransNames { get; set; }
+        [JsonPropertyName("album")] public NeteaseAlbum? Album { get; set; }
+        [JsonPropertyName("al")] public NeteaseAlbum? Al { get; set; }
+        public string? AlbumName => (Album ?? Al)?.Name;
         [JsonPropertyName("artists")] public List<NeteaseArtist>? Artists { get; set; }
         [JsonPropertyName("ar")] public List<NeteaseArtist>? Ar { get; set; }
         public double? LengthMs => Duration ?? Dt;
         public List<NeteaseArtist>? ArtistList => Artists ?? Ar;
     }
+    private sealed class NeteaseAlbum { [JsonPropertyName("name")] public string? Name { get; set; } }
     private sealed class NeteaseArtist { [JsonPropertyName("name")] public string? Name { get; set; } }
-    private sealed class NeteaseLyricsResponse { [JsonPropertyName("lrc")] public NeteaseLrc? Lrc { get; set; } [JsonPropertyName("tlyric")] public NeteaseLrc? Tlyric { get; set; } [JsonPropertyName("yrc")] public NeteaseLrc? Yrc { get; set; } }
+    private sealed class NeteaseLyricsResponse { [JsonPropertyName("lrc")] public NeteaseLrc? Lrc { get; set; } [JsonPropertyName("tlyric")] public NeteaseLrc? Tlyric { get; set; } }
     private sealed class NeteaseLrc { [JsonPropertyName("lyric")] public string? Lyric { get; set; } }
-
-    private sealed class QqSearchResponse { [JsonPropertyName("data")] public QqSearchData? Data { get; set; } }
-    private sealed class QqSearchData { [JsonPropertyName("song")] public QqSongList? Song { get; set; } }
-    private sealed class QqSongList { [JsonPropertyName("list")] public List<QqSong>? List { get; set; } }
-    private sealed class QqSong
-    {
-        [JsonPropertyName("songmid")] public string? SongMid { get; set; }
-        [JsonPropertyName("songname")] public string? SongName { get; set; }
-        [JsonPropertyName("singer")] public List<QqSinger>? Singers { get; set; }
-        [JsonPropertyName("interval")] public double Interval { get; set; }
-    }
-    private sealed class QqSinger { [JsonPropertyName("name")] public string? Name { get; set; } }
-    private sealed class QqLyricResponse
-    {
-        [JsonPropertyName("lyric")] public string? Lyric { get; set; }
-        [JsonPropertyName("trans")] public string? Trans { get; set; }
-    }
-
-    private sealed class AggregatorSong
-    {
-        [JsonPropertyName("id")] public string? Id { get; set; }
-        [JsonPropertyName("name")] public string? Name { get; set; }
-        [JsonPropertyName("artist")] public List<string?>? Artist { get; set; }
-        [JsonPropertyName("album")] public string? Album { get; set; }
-        [JsonPropertyName("lyric_id")] public string? LyricId { get; set; }
-    }
-    private sealed class AggregatorLyric
-    {
-        [JsonPropertyName("lyric")] public string? Lyric { get; set; }
-        [JsonPropertyName("tlyric")] public string? TLyric { get; set; }
-    }
 
     #endregion
 }
