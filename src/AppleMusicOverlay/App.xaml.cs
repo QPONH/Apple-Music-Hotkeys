@@ -21,6 +21,13 @@ public partial class App : Application
             Shutdown(icon is { Length: > 0 } && label.DesiredSize.Width > 0 ? 0 : 1);
             return;
         }
+        // One-shot playback is independent of the settings window and tray instance.
+        if (e.Args is ["--play-once"])
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            _ = PlayOnceAsync();
+            return;
+        }
         _singleInstanceMutex = new Mutex(true, @"Local\MusicFloatAppleMusicHotkeys_SingleInstance", out bool createdNew);
         _ownsMutex = createdNew;
         if (!createdNew)
@@ -72,6 +79,23 @@ public partial class App : Application
         }
     }
 
+    private async Task PlayOnceAsync()
+    {
+        int exit = 0;
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+            var options = new OverlaySettingsService().Load() with { RecoveryWaitSeconds = 0 };
+            await new StartupPlaybackRecoveryService().RunAsync(options, manual: true, timeout.Token);
+        }
+        catch (Exception error)
+        {
+            CrashLog.Write(error, "PlayOnce");
+            exit = 1;
+        }
+        Shutdown(exit);
+    }
+
     protected override void OnExit(ExitEventArgs e)
     {
         if (_ownsMutex) _singleInstanceMutex?.ReleaseMutex();
@@ -96,3 +120,4 @@ public partial class App : Application
         if (MainWindow is MainWindow mainWindow) mainWindow.RequestApplicationExit(isSessionEnding: true);
     }
 }
+

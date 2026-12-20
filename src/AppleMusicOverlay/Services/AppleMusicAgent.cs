@@ -1,0 +1,213 @@
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+using WinRT;
+using Windows.Foundation;
+
+namespace AppleMusicOverlay.Services;
+
+// Local Apple Music for Windows bridge. The interface order and IIDs come from
+// AMP.Core.winmd and AppxManifest.xml. These are not a public Apple SDK.
+internal sealed class AppleMusicAgent : IDisposable
+{
+    private static readonly Guid MusicClass = new("68E7097C-F969-4006-AAC3-95115F0ED1C4");
+    private static readonly Guid Library = new("F707A913-E0CE-4FD4-BCE3-425DD153285B");
+    private static readonly Guid ProxyFactory = new("D5F569D0-593B-101A-B569-08002B2DBF7A");
+    private const string Family = "AppleInc.AppleMusicWin_nzyj5cx40ttqa";
+    private const string ProxyFile = "AMPLibraryAgent.Proxies.dll";
+    private static readonly object ProxyLock = new();
+    private static string? _proxySource;
+    private nint _library;
+    private bool _setup;
+    private static long _serial = DateTime.UtcNow.Ticks;
+
+    internal static bool IsInstalledProcess(Process process)
+    {
+        // Process.Handle requests full access, which can fail even when Windows
+        // permits querying the package identity of the running player.
+        const uint queryLimitedInformation = 0x1000;
+        using var handle = OpenProcess(queryLimitedInformation, false, process.Id);
+        if (handle.IsInvalid) return false;
+        uint capacity = 128;
+        var family = new StringBuilder((int)capacity);
+        return GetPackageFamilyName(handle, ref capacity, family) == 0
+            && family.ToString().Equals(Family, StringComparison.OrdinalIgnoreCase);
+    }
+
+    // Use Apple's own signed proxy, never load a DLL by bare name. COM registration
+    // is process-local. Windows can deny direct loading from a Store package, so
+    // keep a single verified local copy in the app's cache in that case.
+    private static void EnsureProxy(string source)
+    {
+        lock (ProxyLock)
+        {
+            if (_proxySource == source) return;
+            if (_proxySource != null) throw new InvalidOperationException("Apple Music 已更新，请重启 MusicFloat。");
+            if (RuntimeInformation.ProcessArchitecture != Architecture.X64)
+                throw new PlatformNotSupportedException("后台播放需要 x64 版本。");
+
+            nint module;
+            try { module = NativeLibrary.Load(source); }
+            catch (DllNotFoundException)
+            {
+                using var original = File.OpenRead(source);
+                if (original.Length is < 1 or > 4194304) throw new InvalidDataException("Apple Music 通信组件异常。");
+                byte[] content = new byte[original.Length];
+                original.ReadExactly(content);
+                string dir = Path.Combine(AppPaths.SettingsDirectory, "AppleProxy");
+                Directory.CreateDirectory(dir);
+                string path = Path.Combine(dir, ProxyFile);
+                if (!File.Exists(path) || !SameContent(path, content))
+                {
+                    string temporary = Path.Combine(dir, Path.GetRandomFileName());
+                    try
+                    {
+                        using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                            output.Write(content);
+                        File.Move(temporary, path, true);
+                    }
+                    finally { File.Delete(temporary); }
+                }
+                using var guard = File.OpenRead(path);
+                if (!SameContent(path, content)) throw new InvalidDataException("Apple Music 通信组件校验失败。");
+                module = NativeLibrary.Load(path);
+            }
+
+            var getFactory = Marshal.GetDelegateForFunctionPointer<GetClass>(
+                NativeLibrary.GetExport(module, "DllGetClassObject"));
+            Check(getFactory(Library, ProxyFactory, out var proxy), "获取通信组件");
+            try
+            {
+                Check(CoRegisterClassObject(Library, proxy, 1, 1, out _), "注册进程内代理");
+                Check(CoRegisterPSClsid(Library, Library), "绑定资料库代理");
+                Check(CoRegisterPSClsid(MusicClass, Library), "绑定音乐代理");
+                _proxySource = source;
+            }
+            finally { Marshal.Release(proxy); }
+        }
+
+        static bool SameContent(string file, byte[] expected) =>
+            new FileInfo(file).Length == expected.Length && File.ReadAllBytes(file).AsSpan().SequenceEqual(expected);
+    }
+
+    internal AppleMusicAgent(Process agent)
+    {
+        if (!IsInstalledProcess(agent) || agent.ProcessName != "AMPLibraryAgent")
+            throw new InvalidOperationException("未找到 Apple Music 资料库服务。");
+        string folder = Path.GetDirectoryName(agent.MainModule!.FileName)!;
+        EnsureProxy(Path.Combine(folder, ProxyFile));
+        try
+        {
+            Guid unknown = new("00000000-0000-0000-C000-000000000046");
+            Check(CoCreateInstance(MusicClass, 0, 4, unknown, out var instance), "激活资料库服务");
+            try
+            {
+                var iid = Library;
+                Check(Marshal.QueryInterface(instance, ref iid, out _library), "查询资料库接口");
+            }
+            finally { Marshal.Release(instance); }
+            Check(Method<Setup>(9)(_library, Environment.ProcessId, out int server, out int status), "建立资料库连接");
+            if (status != 0) throw new InvalidOperationException($"Apple Music 连接失败（{status}）。");
+            _setup = true;
+            if (server != agent.Id || agent.HasExited) throw new InvalidOperationException("Apple Music 服务已重启。");
+            // Select the music domain on this connection. An already-running music
+            // client can report 9039 here. Only a valid queue reply establishes readiness.
+            Check(Method<Starting>(11)(_library, 1, out var reply), "选择音乐资料库");
+            WindowsDeleteString(reply);
+        }
+        catch { Dispose(); throw; }
+    }
+
+    internal async Task<AppleQueueState> ReadAsync(CancellationToken token) =>
+        (await SendAsync(5031, 0, token)).Queue();
+
+    internal Task PlayAsync(ulong queueItem, CancellationToken token) =>
+        SendAsync(queueItem == 0 ? 5001 : 5033, queueItem, token);
+
+    internal Task SkipAsync(bool next, CancellationToken token) => SendAsync(next ? 5007 : 5006, 0, token);
+    internal Task PauseAsync(CancellationToken token) => SendAsync(5002, 0, token);
+    internal Task VolumeAsync(double value, CancellationToken token) =>
+        SendAsync(5015, 0, token, Math.Clamp(value, 0, 1));
+
+    private async Task<AppleQueueData> SendAsync(int command, ulong item, CancellationToken token, double? volume = null)
+    {
+        token.ThrowIfCancellationRequested();
+        string args = item == 0 ? "" : $"<key>pqiID</key><integer>{item}</integer>";
+        if (volume.HasValue)
+            args = FormattableString.Invariant($"<key>volume</key><real>{volume.Value:R}</real>");
+        string plist = $"""
+            <?xml version="1.0" encoding="UTF-8"?>
+            <plist version="1.0"><dict>
+            <key>cid</key><integer>{Interlocked.Increment(ref _serial)}</integer>
+            <key>subsystem-id</key><integer>2</integer>
+            <key>command-id</key><integer>{command}</integer>
+            <key>dbid</key><integer>0</integer>
+            <key>command-params</key><dict>{args}</dict>
+            </dict></plist>
+            """;
+        string request = Convert.ToHexString(Encoding.UTF8.GetBytes(plist));
+        Check(WindowsCreateString(request, request.Length, out var input), "构建请求");
+        nint ptr;
+        try { Check(Method<Exec>(19)(_library, input, out ptr), "发送请求"); }
+        finally { WindowsDeleteString(input); }
+        if (ptr == 0) throw new InvalidOperationException("Apple Music 未返回结果。");
+        IAsyncOperation<string> op;
+        try { op = MarshalInterface<IAsyncOperation<string>>.FromAbi(ptr); }
+        finally { Marshal.Release(ptr); }
+        string reply = await op.AsTask(token).WaitAsync(TimeSpan.FromSeconds(10), token);
+        if (reply.Length > 64 * 1024 * 1024) throw new InvalidDataException("Apple Music 队列过大。");
+        return new AppleQueueData(Convert.FromHexString(reply));
+    }
+
+    private T Method<T>(int slot) where T : Delegate =>
+        Marshal.GetDelegateForFunctionPointer<T>(Marshal.ReadIntPtr(Marshal.ReadIntPtr(_library), slot * IntPtr.Size));
+
+    public void Dispose()
+    {
+        if (_library == 0) return;
+        // Only release this client. MediaAppQuitting is application-wide and would
+        // disconnect the real player, which owns the library and playback engine.
+        try { if (_setup) Method<Cleanup>(10)(_library, Environment.ProcessId, out _); }
+        finally { Marshal.Release(_library); _library = 0; }
+    }
+
+    internal static string ConnectionHint(int hr, bool admin) => hr switch
+    {
+        unchecked((int)0x80040154) or unchecked((int)0x80070005) when admin =>
+            "MusicFloat 正以管理员身份运行。请从托盘退出，取消兼容性中的管理员设置，或移到新文件夹后普通双击启动。",
+        unchecked((int)0x80040154) =>
+            "请确认两个程序由同一 Windows 用户普通启动。若仍失败，请在 Windows 应用设置中修复 Apple Music。",
+        unchecked((int)0x80070005) => "请确认两个程序由同一 Windows 用户普通启动。",
+        _ => ""
+    };
+
+    private static void Check(int hr, string stage)
+    {
+        if (hr >= 0) return;
+        var cause = Marshal.GetExceptionForHR(hr, new IntPtr(-1))!;
+        using var identity = WindowsIdentity.GetCurrent();
+        bool admin = new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+        string hint = ConnectionHint(hr, admin);
+        throw new COMException($"Apple Music {stage}失败（0x{hr:X8}）。{(hint.Length > 0 ? hint : cause.Message)}", hr);
+    }
+    private delegate int GetClass(in Guid cls, in Guid iid, out nint obj);
+    private delegate int Setup(nint self, int pid, out int server, out int status);
+    private delegate int Starting(nint self, int kind, out nint reply);
+    private delegate int Exec(nint self, nint request, out nint operation);
+    private delegate int Cleanup(nint self, int pid, out int status);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int GetPackageFamilyName(SafeProcessHandle process, ref uint length, StringBuilder name);
+    [DllImport("kernel32.dll")]
+    private static extern SafeProcessHandle OpenProcess(uint access, bool inheritHandle, int processId);
+    [DllImport("ole32.dll")] private static extern int CoCreateInstance(in Guid cls, nint outer, int ctx, in Guid iid, out nint obj);
+    [DllImport("ole32.dll")] private static extern int CoRegisterClassObject(in Guid cls, nint proxy, int ctx, int flags, out uint cookie);
+    [DllImport("ole32.dll")] private static extern int CoRegisterPSClsid(in Guid iid, in Guid cls);
+    [DllImport("combase.dll")] private static extern int WindowsCreateString([MarshalAs(UnmanagedType.LPWStr)] string s, int len, out nint str);
+    [DllImport("combase.dll")] private static extern int WindowsDeleteString(nint str);
+}
+
+

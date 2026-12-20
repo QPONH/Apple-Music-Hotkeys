@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Text.Json;
 using AppleMusicOverlay.Models;
 using AppleMusicOverlay.Services;
@@ -12,33 +11,62 @@ void Check(bool condition, string label)
 
 try
 {
+    Check(AppleMusicControls.Step(.99,true)==1 && AppleMusicControls.Step(.01,false)==0, "volume limits");
+    const int classNotRegistered = unchecked((int)0x80040154);
+    Check(AppleMusicAgent.ConnectionHint(classNotRegistered, true).Contains("管理员"), "elevated class activation hint");
+    Check(AppleMusicAgent.ConnectionHint(classNotRegistered, false).Contains("同一 Windows 用户"), "normal activation hint");
+    Check(AppleMusicAgent.ConnectionHint(unchecked((int)0x80070005), true).Contains("管理员"), "access denied hint");
+    Check(AppleMusicAgent.ConnectionHint(unchecked((int)0x80004005), true) == "", "no unrelated permission hint");
+    Check(AppleMusicControls.DescribeQueue(new(1,2)).Contains("当前曲目"), "connection with current track");
+    Check(AppleMusicControls.DescribeQueue(new(0,2)).Contains("首曲选项"), "connection with pending track");
+    Check(AppleMusicControls.DescribeQueue(default).Contains("连接正常"), "empty queue is connected");
+    Check(Math.Abs(AppleMusicControls.Step(.5,false)-.45)<1e-8, "volume step");
     var storage = new OverlaySettingsService();
     File.WriteAllText(AppPaths.SettingsFilePath, """{"RecoveryWaitSeconds":17,"RecoverySongMethod":"Keyboard","OldKey":true}""");
     var settings = storage.Load();
-    Check(settings.RecoveryDoubleClickMilliseconds == 120 && settings.RecoveryWaitSeconds == 17, "legacy settings");
-    var draft = settings with { RecoveryDoubleClickMilliseconds = 205 };
-    Check(settings != draft && settings.RecoveryDoubleClickMilliseconds == 120, "independent draft");
+    Check(settings.AllowQueueFallback && settings.RecoveryWaitSeconds == 17, "legacy settings");
+    var draft = settings with { AllowQueueFallback = false };
+    Check(settings != draft && settings.AllowQueueFallback, "independent draft");
     storage.Save(draft);
-    Check(storage.Load() == draft && draft.RecoverySongMethod == "Keyboard", "round trip");
-    foreach (var (input, expected) in new[] { (-1, 50), (50, 50), (1000, 1000), (int.MaxValue, 1000) })
-    {
-        File.WriteAllText(AppPaths.SettingsFilePath, JsonSerializer.Serialize(new { RecoveryDoubleClickMilliseconds = input }));
-        Check(storage.Load().RecoveryDoubleClickMilliseconds == expected, $"interval {input}");
-    }
+    Check(storage.Load() == draft && !draft.AllowQueueFallback, "round trip");
+    // Synthetic binary plists without any user material. Verify the first logical item,
+    // 64-bit identities, and the distinction between playback history and pending rows.
+    var sample = Convert.FromBase64String("YnBsaXN0MDDSAQIDBFNlcnJccmVzcG9uc2VEaWN0EADRBQZYU2VjdGlvbnOkBw8UGdIICQoOVWl0ZW1zVGtpbmShC9EMDVVwcWlJRBBkV2hpc3RvcnnSCAkQE6ER0QwSEQkpVm1hbnVhbNIICRUYoRbRDBcRAU1UbWFpbtIICRodoRvRDBwTAAAABSXb0/tXY3VycmVudAgNER4gIywxNjxBQ0ZMTlZbXWBjam9xdHd8gYOGjwAAAAAAAAEBAAAAAAAAAB4AAAAAAAAAAAAAAAAAAACX");
+    Check(new AppleQueueData(sample).Queue() == new AppleQueueState(22110000123, 2345), "queue identities");
+    var history = Convert.FromBase64String("YnBsaXN0MDDSAQIDBFNlcnJccmVzcG9uc2VEaWN0EADRBQZYU2VjdGlvbnOiBw/SCAkKDlVpdGVtc1RraW5koQvRDA1VcHFpSUQRA3hXaGlzdG9yedIICRARoFRtYWluCA0RHiAjLC80Oj9BREpNVVpbAAAAAAAAAQEAAAAAAAAAEgAAAAAAAAAAAAAAAAAAAGA=");
+    Check(new AppleQueueData(history).Queue() == default, "history excluded");
+    try { _ = new AppleQueueData(sample[..30]); Check(false,"truncated data"); }
+    catch (InvalidDataException) { Check(true,"truncated data rejected"); }
+    try { _ = new AppleQueueData(Convert.FromBase64String("YnBsaXN0MDDRAQJTZXJyESNPCAsPAAAAAAAAAQEAAAAAAAAAAwAAAAAAAAAAAAAAAAAAABI=")); }
+    catch (InvalidOperationException e) { Check(e.Message.Contains("9039"),"agent error"); }
 
-    int clicks = 0;
-    await StartupPlaybackRecoveryService.SendClicksAsync(() => clicks++, null, default);
-    Check(clicks == 1, "queue uses a single click");
-    var watch = Stopwatch.StartNew();
-    await StartupPlaybackRecoveryService.SendClicksAsync(() => clicks++, draft.RecoveryDoubleClickMilliseconds, default);
-    Check(clicks == 3 && watch.ElapsedMilliseconds >= 185, $"double click ({watch.ElapsedMilliseconds} ms)");
-    using var stop = new CancellationTokenSource();
-    try
+    int calls = 0;
+    ulong target = 0;
+    async Task<string> Recover(AppleQueueState[] states, bool allow = true, bool active = false,
+        bool output = true, CancellationToken token = default)
     {
-        await StartupPlaybackRecoveryService.SendClicksAsync(() => { clicks++; stop.Cancel(); }, 500, stop.Token);
-        throw new InvalidOperationException("cancellation ignored");
+        calls = 0;
+        target = 0;
+        int read = 0;
+        try
+        {
+            return (await StartupPlaybackRecoveryService.StartAsync(allow,
+                _ => Task.FromResult(states[Math.Min(read++, states.Length - 1)]),
+                (item, _) => { calls++; target = item; return Task.CompletedTask; },
+                () => active || (output && calls > 0), (_, ct) => Task.Delay(0, ct), token)).ToString();
+        }
+        catch (InvalidOperationException) { return "blocked"; }
+        catch (TimeoutException) { return "timeout"; }
+        catch (OperationCanceledException) { return "cancelled"; }
     }
-    catch (OperationCanceledException) { Check(clicks == 4, "cancel before second click"); }
+    AppleQueueState ready = new(28, 29), cold = new(0, 90);
+    Check(await Recover([ready], active:true) == "AlreadyPlaying" && calls == 0, "skip when playing");
+    Check(await Recover([ready]) == "Resumed" && calls == 1 && target == 0, "resume without skipping");
+    Check(await Recover([default, cold]) == "QueueStarted" && calls == 1 && target == 90, "cold start with delayed queue");
+    Check(await Recover([cold], false) == "blocked" && calls == 0, "resume only");
+    Check(await Recover([default]) == "blocked" && calls == 0, "empty queue");
+    Check(await Recover([cold], output:false) == "timeout" && calls == 1, "no repeat when output missing");
+    Check(await Recover([ready], token:new CancellationToken(true)) == "cancelled" && calls == 0, "cancel");
     var duplicate = KeyboardHotkeyBindingManager.Apply(draft, AppAction.NextTrack, "Shift+Control+Left");
     Check(!duplicate.Success && draft.KeyboardNext == settings.KeyboardNext, "alias conflict preserves draft");
     Check(!KeyboardHotkeyBindingManager.Apply(draft, AppAction.NextTrack, "Ctrl+BadKey").Success, "invalid binding");
@@ -199,3 +227,6 @@ namespace AppleMusicOverlay.Services
         public static string SettingsFilePath => Path.Combine(SettingsDirectory, "settings.json");
     }
 }
+
+
+

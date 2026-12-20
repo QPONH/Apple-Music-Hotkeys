@@ -22,7 +22,7 @@ public sealed class GlobalHotkeyService : IDisposable
     public GlobalHotkeyService(Window owner)
     {
         _owner = owner;
-        _keyboardHook = new LowLevelKeyboardHotkeyService(owner.Dispatcher);
+        _keyboardHook = new LowLevelKeyboardHotkeyService();
         _keyboardHook.ActionRequested += (_, action) =>
         {
             ActionRequested?.Invoke(this, action);
@@ -122,3 +122,4 @@ public sealed class GlobalHotkeyService : IDisposable
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
 }
+

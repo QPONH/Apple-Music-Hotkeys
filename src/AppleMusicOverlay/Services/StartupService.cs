@@ -1,5 +1,5 @@
 using System.IO;
-using System.Reflection;
+
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
 
@@ -194,7 +194,7 @@ public static class StartupService
         // In that case, prefer the adjacent apphost EXE; otherwise preserve the DLL argument.
         if (string.Equals(Path.GetFileNameWithoutExtension(processPath), "dotnet", StringComparison.OrdinalIgnoreCase))
         {
-            string? assemblyPath = Assembly.GetEntryAssembly()?.Location;
+            string? assemblyPath = Environment.GetCommandLineArgs().FirstOrDefault();
             if (!string.IsNullOrWhiteSpace(assemblyPath) &&
                 string.Equals(Path.GetExtension(assemblyPath), ".dll", StringComparison.OrdinalIgnoreCase))
             {
@@ -257,3 +257,4 @@ public static class StartupService
         if (File.Exists(path)) File.Delete(path);
     }
 }
+

@@ -657,11 +657,11 @@
                         <Grid Style="{StaticResource FadePageStyle}">
                             <StackPanel>
                                 <TextBlock Text="Apple Music" Style="{StaticResource PageTitleStyle}" />
-                                <TextBlock Text="通过 Windows SMTC 控制 Apple Music 的播放，不需要修改 Apple Music 本身。" Margin="0,5,0,16" Style="{StaticResource BodyTextStyle}" />
+                                <TextBlock Text="快捷键和播放按钮直接控制 Apple Music，游戏中无需切换窗口。" Margin="0,5,0,16" Style="{StaticResource BodyTextStyle}" />
                                 <Border Style="{StaticResource RaisedCardStyle}" Margin="0,0,0,14">
                                     <StackPanel>
                                         <TextBlock Text="媒体控制" Style="{StaticResource SectionTitleStyle}" />
-                                        <TextBlock Text="上一曲、下一曲和播放 / 暂停使用系统媒体会话接口。" Margin="0,5,0,16" Style="{StaticResource BodyTextStyle}" />
+                                        <TextBlock Text="打开 Apple Music 并保留待播歌曲，即可使用播放快捷键。" Margin="0,5,0,16" Style="{StaticResource BodyTextStyle}" />
                                         <StackPanel Orientation="Horizontal">
                                             <Button Content="上一曲" Width="110" Style="{StaticResource SecondaryButtonStyle}" Click="Previous_Click" Margin="0,0,10,0" />
                                             <Button Content="播放 / 暂停" Width="120" Style="{StaticResource PrimaryButtonStyle}" Click="Toggle_Click" Margin="0,0,10,0" />
@@ -832,7 +832,7 @@
                                 <Border Style="{StaticResource CardStyle}">
                                     <StackPanel>
                                         <TextBlock Text="音量控制" Style="{StaticResource SectionTitleStyle}" />
-                                        <TextBlock Text="快捷键只改变 Apple Music 的应用音量，每次调整 5%，不会改变 Windows 主音量。" Margin="0,5,0,0" Style="{StaticResource BodyTextStyle}" />
+                                        <TextBlock Text="每次调整播放器音量 5 个百分点。滑块可能延迟更新，请以听感和下方状态提示为准。" Margin="0,5,0,0" Style="{StaticResource BodyTextStyle}" />
                                     </StackPanel>
                                 </Border>
                             </StackPanel>
@@ -894,56 +894,31 @@
                                         </Grid>
                                         <StackPanel Margin="0,18,0,0">
                                             <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                                <StackPanel><TextBlock Text="开机自动播放" Style="{StaticResource SectionTitleStyle}"/><TextBlock Text="启动后检测 Apple Music；打开队列与播放第一首可分别选择快捷键或鼠标方式。快捷键方式依赖 Apple Music 当前界面的键盘焦点与 Tab 顺序。" Margin="0,5,20,0" Style="{StaticResource BodyTextStyle}"/></StackPanel>
+                                                <StackPanel><TextBlock Text="开机自动播放" Style="{StaticResource SectionTitleStyle}"/><TextBlock Text="在后台继续播放当前曲目。支持跨虚拟桌面，正在播放时自动跳过。" Margin="0,5,20,0" Style="{StaticResource BodyTextStyle}"/></StackPanel>
                                                 <CheckBox x:Name="StartupPlaybackRecoveryCheckBox" Tag="StartupPlaybackRecovery" Grid.Column="1" Content="启用" VerticalAlignment="Center" Checked="BooleanSetting_Changed" Unchecked="BooleanSetting_Changed"/>
                                             </Grid>
-                                            <WrapPanel>
-                                                <StackPanel Orientation="Horizontal" Margin="0,12,16,0">
-                                                    <TextBlock Text="打开队列方式" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                                                    <ComboBox x:Name="RecoveryQueueMethodBox" Width="200" SelectedValuePath="Tag" SelectionChanged="RecoveryMethod_Changed" Height="34">
-                                                        <ComboBoxItem Content="快捷键（Alt，L，Q）" Tag="Keyboard"/>
-                                                        <ComboBoxItem Content="鼠标点击队列按钮" Tag="Mouse"/>
-                                                    </ComboBox>
-                                                </StackPanel>
-                                                <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
-                                                    <TextBlock Text="播放第一首方式" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                                                    <ComboBox x:Name="RecoverySongMethodBox" Width="220" SelectedValuePath="Tag" SelectionChanged="RecoveryMethod_Changed" Height="34">
-                                                        <ComboBoxItem Content="键盘（31 次 Tab + Enter）" Tag="Keyboard"/>
-                                                        <ComboBoxItem Content="鼠标双击第一首" Tag="Mouse"/>
-                                                    </ComboBox>
-                                                </StackPanel>
-                                            </WrapPanel>
+                                            <CheckBox x:Name="AllowQueueFallbackCheckBox" Tag="AllowQueueFallback" Margin="0,12,0,0"
+                                                      Content="没有当前曲目时，播放待播清单第一首"
+                                                      Checked="BooleanSetting_Changed" Unchecked="BooleanSetting_Changed"/>
+                                            <TextBlock Text="不会切换桌面或操作窗口。取消勾选后只续播当前曲目。" Margin="0,6,0,0" Style="{StaticResource CaptionTextStyle}"/>
                                             <WrapPanel>
                                                 <StackPanel Orientation="Horizontal" Margin="0,10,24,0">
                                                     <TextBlock Text="执行前等待" VerticalAlignment="Center" Margin="0,0,8,0"/>
                                                     <TextBox x:Name="RecoveryWaitSecondsBox" Width="72" Height="34" Padding="6,0" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" TextChanged="RecoveryNumber_Changed" LostFocus="RecoveryNumber_LostFocus"/>
                                                     <TextBlock Text="秒（0–600）" VerticalAlignment="Center" Margin="8,0,0,0" Style="{StaticResource CaptionTextStyle}"/>
                                                 </StackPanel>
-                                                <StackPanel Orientation="Horizontal" Margin="0,10,0,0" x:Name="RecoveryDoubleClickPanel"
-                                                            ToolTip="仅用于鼠标双击第一首。间隔超过 Windows 的双击时间时，可能被识别为两次单击。">
-                                                    <TextBlock Text="第一首双击间隔" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                                                    <TextBox x:Name="RecoveryDoubleClickBox" Width="72" Height="34" Padding="6,0" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" TextChanged="RecoveryNumber_Changed" LostFocus="RecoveryNumber_LostFocus"/>
-                                                    <TextBlock Text="毫秒（50–1000）" VerticalAlignment="Center" Margin="8,0,0,0" Style="{StaticResource CaptionTextStyle}"/>
-                                                </StackPanel>
                                             </WrapPanel>
-                                            <WrapPanel Margin="0,12,0,0" VerticalAlignment="Center">
-                                                <StackPanel Orientation="Horizontal" Margin="0,0,12,8" VerticalAlignment="Center"><TextBlock Text="队列按钮 X%" VerticalAlignment="Center" Margin="0,0,6,0"/><TextBox x:Name="RecoveryQueueXBox" Width="64" Height="38" Padding="4,0" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" TextChanged="RecoveryNumber_Changed" LostFocus="RecoveryNumber_LostFocus"/></StackPanel>
-                                                <StackPanel Orientation="Horizontal" Margin="0,0,12,8" VerticalAlignment="Center"><TextBlock Text="Y%" VerticalAlignment="Center" Margin="0,0,6,0"/><TextBox x:Name="RecoveryQueueYBox" Width="64" Height="38" Padding="4,0" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" TextChanged="RecoveryNumber_Changed" LostFocus="RecoveryNumber_LostFocus"/></StackPanel>
-                                                <StackPanel Orientation="Horizontal" Margin="0,0,12,8" VerticalAlignment="Center"><TextBlock Text="第一首 X%" VerticalAlignment="Center" Margin="0,0,6,0"/><TextBox x:Name="RecoverySongXBox" Width="64" Height="38" Padding="4,0" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" TextChanged="RecoveryNumber_Changed" LostFocus="RecoveryNumber_LostFocus"/></StackPanel>
-                                                <StackPanel Orientation="Horizontal" Margin="0,0,12,8" VerticalAlignment="Center"><TextBlock Text="Y%" VerticalAlignment="Center" Margin="0,0,6,0"/><TextBox x:Name="RecoverySongYBox" Width="64" Height="38" Padding="4,0" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" TextChanged="RecoveryNumber_Changed" LostFocus="RecoveryNumber_LostFocus"/></StackPanel>
-                                            </WrapPanel>
-                                            <WrapPanel Margin="0,8,0,0">
-                                                <Button Content="捕获队列按钮位置" Click="CaptureQueuePosition_Click" Margin="0,0,8,0" Padding="10,5"/>
-                                                <Button Content="捕获第一首歌曲位置" Click="CaptureSongPosition_Click" Margin="0,0,8,0" Padding="10,5"/>
+                                            <WrapPanel Margin="0,12,0,0">
+                                                <Button Content="仅测试连接" Click="TestConnection_Click" Margin="0,0,8,0" Padding="10,5"/>
                                                 <Button Content="检查（运行一次）" Click="TestStartupPlaybackRecovery_Click" Padding="10,5"/>
                                                 <Button Content="停止检测或检查" Click="CancelStartupPlaybackRecovery_Click" Margin="8,0,0,0" Padding="10,5"/>
                                             </WrapPanel>
-                                            <TextBlock Text="检测到 Apple Music 后再等待指定秒数。鼠标方式请先捕获对应位置。“检查”会按当前输入运行一次，测试时请勿操作鼠标和键盘。" Margin="0,8,0,0" Style="{StaticResource CaptionTextStyle}"/>
+                                            <TextBlock Text="请用普通权限启动两个程序。“仅测试连接”只读取队列。“检查（运行一次）”会尝试播放，不保存设置。" TextWrapping="Wrap" Margin="0,8,0,0" Style="{StaticResource CaptionTextStyle}"/>
                                         </StackPanel>
                                     </StackPanel>
                                 </Border>
                                 <Border Style="{StaticResource CardStyle}">
-                                    <StackPanel><TextBlock Text="关于此版本" Style="{StaticResource SectionTitleStyle}"/><TextBlock x:Name="VersionText" Text="" Margin="0,5,0,0" Style="{StaticResource CaptionTextStyle}"/><TextBlock Text="MusicFloat 的 Apple Music Hotkeys 二次修改版。保留原项目 GPL-3.0-only 许可证及项目资源；移除游戏手柄、网易云播放器联动、收藏和原版歌曲信息浮窗。" Margin="0,5,0,0" Style="{StaticResource BodyTextStyle}"/><TextBlock Text="Apple Music 播放控制：Windows SMTC  ·  应用音量：Windows Core Audio / NAudio" Margin="0,10,0,0" Style="{StaticResource CaptionTextStyle}"/></StackPanel>
+                                    <StackPanel><TextBlock Text="关于此版本" Style="{StaticResource SectionTitleStyle}"/><TextBlock x:Name="VersionText" Text="" Margin="0,5,0,0" Style="{StaticResource CaptionTextStyle}"/><TextBlock Text="MusicFloat 的 Apple Music Hotkeys 二次修改版。保留原项目 GPL-3.0-only 许可证及项目资源；移除游戏手柄、网易云播放器联动、收藏和原版歌曲信息浮窗。" Margin="0,5,0,0" Style="{StaticResource BodyTextStyle}"/><TextBlock Text="快捷键和自动播放使用 Apple Music 本地服务" Margin="0,10,0,0" Style="{StaticResource CaptionTextStyle}"/></StackPanel>
                                 </Border>
                             </StackPanel>
                         </Grid>
@@ -995,3 +970,8 @@
         </Grid>
     </Border>
 </Window>
+
+
+
+
+

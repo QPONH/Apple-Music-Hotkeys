@@ -26,10 +26,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private readonly Lazy<PlaylistCacheService> _playlist;
     private LyricsService _lyricsService => _lyrics.Value;
     private PlaylistCacheService _playlistCache => _playlist.Value;
-    private readonly AppleMusicVolumeService _volumeService = new();
+    private readonly AppleMusicControls _controls = new();
     private readonly StartupPlaybackRecoveryService _startupPlaybackRecoveryService;
     private CancellationTokenSource? _recoveryCancellation;
-    private MousePositionCaptureService? _positionCapture;
     private readonly TrayIconService _trayIconService;
     private Views.LyricsWindow? _lyricsWindow;
     private TextBox? _capturingBox;
@@ -59,7 +58,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             cache.LoadLastScanned();
             return cache;
         });
-        _startupPlaybackRecoveryService = new StartupPlaybackRecoveryService(_mediaService);
+        _startupPlaybackRecoveryService = new StartupPlaybackRecoveryService();
         // XAML default values (Text="0", IsChecked="True", ...) raise the change handlers while
         // InitializeComponent runs, so the loading flag has to be set before it. Without this
         // the staged settings silently drift away from the loaded ones and the window reports
@@ -303,12 +302,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         settings.KeyboardVolumeDown ??= "Ctrl+Shift+Down";
 
         settings.RecoveryWaitSeconds = Math.Clamp(settings.RecoveryWaitSeconds, 0, 600);
-        settings.RecoveryQueueXPercent = Math.Clamp(settings.RecoveryQueueXPercent, 0, 100);
-        settings.RecoveryQueueYPercent = Math.Clamp(settings.RecoveryQueueYPercent, 0, 100);
-        settings.RecoverySongXPercent = Math.Clamp(settings.RecoverySongXPercent, 0, 100);
-        settings.RecoverySongYPercent = Math.Clamp(settings.RecoverySongYPercent, 0, 100);
-        settings.RecoveryQueueMethod = settings.RecoveryQueueMethod is "Keyboard" or "Mouse" ? settings.RecoveryQueueMethod : "Keyboard";
-        settings.RecoverySongMethod = settings.RecoverySongMethod is "Keyboard" or "Mouse" ? settings.RecoverySongMethod : "Mouse";
 
         settings.LyricsFontSize = !double.IsFinite(settings.LyricsFontSize) ? 26 : Math.Clamp(settings.LyricsFontSize, 10, 120);
         settings.LyricsTranslationFontSize = !double.IsFinite(settings.LyricsTranslationFontSize) ? 16 : Math.Clamp(settings.LyricsTranslationFontSize, 8, 96);
@@ -404,9 +397,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         StartWithWindowsCheckBox.IsChecked = _draftSettings.StartWithWindows;
         SoftwareRenderingCheckBox.IsChecked = _draftSettings.SoftwareRendering;
         StartupPlaybackRecoveryCheckBox.IsChecked = _draftSettings.StartupPlaybackRecovery;
+        AllowQueueFallbackCheckBox.IsChecked = _draftSettings.AllowQueueFallback;
         LoadRecoveryInputs();
-        RecoveryQueueMethodBox.SelectedValue = _draftSettings.RecoveryQueueMethod;
-        RecoverySongMethodBox.SelectedValue = _draftSettings.RecoverySongMethod;
         LyricsEnabledCheckBox.IsChecked = _draftSettings.LyricsEnabled;
         RefreshOrder(string.IsNullOrEmpty(_draftSettings.LyricsPriority) ? 0 : 1);
         SidePaddingSlider.Value = _draftSettings.LyricsSidePadding;
@@ -672,42 +664,32 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private static string GetActionLabel(AppAction action) => KeyboardHotkeyBindingManager.GetUiLabel(action);
 
-    private async void HotkeyService_ActionRequested(object? sender, AppAction action)
+    private void HotkeyService_ActionRequested(object? sender, AppAction action)
     {
-        if (_capturingBox is not null || _isExiting) return;
-        try
-        {
-            switch (action)
-            {
-                case AppAction.PreviousTrack: await _mediaService.PreviousAsync(); break;
-                case AppAction.NextTrack: await _mediaService.NextAsync(); break;
-                case AppAction.TogglePlayPause: await _mediaService.TogglePlayPauseAsync(); break;
-                case AppAction.VolumeUp: ChangeVolume(0.05f); break;
-                case AppAction.VolumeDown: ChangeVolume(-0.05f); break;
-            }
-        }
+        // The volume hook runs on its own thread. Only enqueue here.
+        if (_capturingBox is null && !_isExiting) _ = HandleCommandAsync(action);
+    }
+
+    private async Task HandleCommandAsync(AppAction action)
+    {
+        string? message;
+        try { message = await _controls.ExecuteAsync(action).ConfigureAwait(false); }
         catch (Exception ex)
         {
             CrashLog.Write(ex, $"GlobalHotkey:{action}");
-            StatusText = $"快捷键执行失败：{ex.Message}";
+            message = $"快捷键执行失败：{ex.Message}";
         }
+        if (message != null && !_isExiting)
+            _ = Dispatcher.BeginInvoke(new Action(() => StatusText = message));
     }
 
-    private void ChangeVolume(float delta)
-    {
-        if (_volumeService.TryChange(delta, out float volume))
-            StatusText = $"Apple Music 音量：{volume:P0}";
-        else
-            StatusText = "没有找到正在输出声音的 Apple Music 音频会话。请先播放音乐。";
-    }
-
-    private async void Previous_Click(object sender, RoutedEventArgs e) => await RunMediaActionSafelyAsync(() => _mediaService.PreviousAsync(), "上一曲");
-    private async void Next_Click(object sender, RoutedEventArgs e) => await RunMediaActionSafelyAsync(() => _mediaService.NextAsync(), "下一曲");
-    private async void Toggle_Click(object sender, RoutedEventArgs e) => await RunMediaActionSafelyAsync(() => _mediaService.TogglePlayPauseAsync(), "播放/暂停");
+    private async void Previous_Click(object sender, RoutedEventArgs e) => await RunMediaActionSafelyAsync(() => _controls.ExecuteAsync(AppAction.PreviousTrack), "上一曲");
+    private async void Next_Click(object sender, RoutedEventArgs e) => await RunMediaActionSafelyAsync(() => _controls.ExecuteAsync(AppAction.NextTrack), "下一曲");
+    private async void Toggle_Click(object sender, RoutedEventArgs e) => await RunMediaActionSafelyAsync(() => _controls.ExecuteAsync(AppAction.TogglePlayPause), "播放/暂停");
 
     private async void TestMedia_Click(object sender, RoutedEventArgs e)
     {
-        if (await RunMediaActionSafelyAsync(() => _mediaService.TogglePlayPauseAsync(), "播放/暂停测试"))
+        if (await RunMediaActionSafelyAsync(() => _controls.ExecuteAsync(AppAction.TogglePlayPause), "播放/暂停测试"))
             StatusText = "已发送播放 / 暂停指令到 Apple Music。";
     }
 
@@ -782,6 +764,10 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             case nameof(OverlaySettings.HideWindowOnStartup): _draftSettings.HideWindowOnStartup = value; break;
             case nameof(OverlaySettings.StartWithWindows): _draftSettings.StartWithWindows = value; break;
             case nameof(OverlaySettings.SoftwareRendering): _draftSettings.SoftwareRendering = value; break;
+            case nameof(OverlaySettings.AllowQueueFallback):
+                _draftSettings.AllowQueueFallback = value;
+                if (!value) _recoveryCancellation?.Cancel();
+                break;
             case nameof(OverlaySettings.StartupPlaybackRecovery): _draftSettings.StartupPlaybackRecovery = value; break;
             default: return;
         }
@@ -1240,64 +1226,10 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         }
     }
 
-    private async void CaptureQueuePosition_Click(object sender, RoutedEventArgs e)
-    {
-        await CaptureAppleMusicPositionAsync(true);
-    }
-
-    private async void CaptureSongPosition_Click(object sender, RoutedEventArgs e)
-    {
-        await CaptureAppleMusicPositionAsync(false);
-    }
-
-    private async Task CaptureAppleMusicPositionAsync(bool queueButton)
-    {
-        if (_recoveryCancellation is not null || _positionCapture is not null)
-        {
-            StatusText = "请先停止正在运行的检测或位置捕获。";
-            return;
-        }
-        StatusText = "请在 Apple Music 中单击目标位置，或点击停止取消捕获。";
-        try
-        {
-            using var capture = new MousePositionCaptureService();
-            _positionCapture = capture;
-            var (x, y) = await capture.Result.WaitAsync(TimeSpan.FromSeconds(30));
-            (queueButton ? RecoveryQueueXBox : RecoverySongXBox).Text = x.ToString();
-            (queueButton ? RecoveryQueueYBox : RecoverySongYBox).Text = y.ToString();
-            StatusText = $"位置已捕获：X={x}%，Y={y}%。点击“应用”后保存。";
-        }
-        catch (OperationCanceledException) { StatusText = "已取消位置捕获。"; }
-        catch (TimeoutException) { StatusText = "30 秒内未捕获位置，请重试。"; }
-        catch (Exception ex)
-        {
-            StatusText = $"捕获位置失败：{ex.Message}";
-        }
-        finally { _positionCapture = null; }
-    }
-
-    private void RecoveryMethod_Changed(object sender, SelectionChangedEventArgs e)
-    {
-        if (!IsInitialized || RecoveryQueueMethodBox.SelectedValue is null || RecoverySongMethodBox.SelectedValue is null) return;
-        if (_isLoadingSettings) return;
-        _draftSettings.RecoveryQueueMethod = RecoveryQueueMethodBox.SelectedValue.ToString() ?? "Keyboard";
-        _draftSettings.RecoverySongMethod = RecoverySongMethodBox.SelectedValue.ToString() ?? "Mouse";
-        RecoveryDoubleClickPanel.IsEnabled = _draftSettings.RecoverySongMethod == "Mouse";
-        MarkDraftChanged();
-    }
-
     private void RecoveryNumber_Changed(object sender, TextChangedEventArgs e)
     {
         if (_isLoadingSettings || sender is not TextBox box || !int.TryParse(box.Text, out int value)) return;
-        switch (box.Name)
-        {
-            case nameof(RecoveryWaitSecondsBox): _draftSettings.RecoveryWaitSeconds = Math.Clamp(value, 0, 600); break;
-            case nameof(RecoveryDoubleClickBox): _draftSettings.RecoveryDoubleClickMilliseconds = value; break;
-            case nameof(RecoveryQueueXBox): _draftSettings.RecoveryQueueXPercent = Math.Clamp(value, 0, 100); break;
-            case nameof(RecoveryQueueYBox): _draftSettings.RecoveryQueueYPercent = Math.Clamp(value, 0, 100); break;
-            case nameof(RecoverySongXBox): _draftSettings.RecoverySongXPercent = Math.Clamp(value, 0, 100); break;
-            case nameof(RecoverySongYBox): _draftSettings.RecoverySongYPercent = Math.Clamp(value, 0, 100); break;
-        }
+        _draftSettings.RecoveryWaitSeconds = Math.Clamp(value, 0, 600);
         MarkDraftChanged();
     }
 
@@ -1306,23 +1238,37 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         if (!_isLoadingSettings) LoadRecoveryInputs();
     }
 
-    // Restore the last valid values after editing, including when a field was left empty.
     private void LoadRecoveryInputs()
     {
         RecoveryWaitSecondsBox.Text = _draftSettings.RecoveryWaitSeconds.ToString();
-        RecoveryDoubleClickBox.Text = _draftSettings.RecoveryDoubleClickMilliseconds.ToString();
-        RecoveryDoubleClickPanel.IsEnabled = _draftSettings.RecoverySongMethod == "Mouse";
-        RecoveryQueueXBox.Text = _draftSettings.RecoveryQueueXPercent.ToString();
-        RecoveryQueueYBox.Text = _draftSettings.RecoveryQueueYPercent.ToString();
-        RecoverySongXBox.Text = _draftSettings.RecoverySongXPercent.ToString();
-        RecoverySongYBox.Text = _draftSettings.RecoverySongYPercent.ToString();
     }
 
     private void CancelStartupPlaybackRecovery_Click(object sender, RoutedEventArgs e)
     {
-        if (_positionCapture is not null) _positionCapture.Dispose();
-        else if (_recoveryCancellation is not null) _recoveryCancellation.Cancel();
-        else StatusText = "当前没有运行中的检测或位置捕获。";
+        if (_recoveryCancellation is not null) _recoveryCancellation.Cancel();
+        else StatusText = "当前没有运行中的检测。";
+    }
+    private async void TestConnection_Click(object sender, RoutedEventArgs e)
+    {
+        if (_recoveryCancellation is not null)
+        {
+            StatusText = "请先停止自动播放检测，再测试连接。";
+            return;
+        }
+        var button = (Button)sender;
+        button.IsEnabled = false;
+        StatusText = "正在读取 Apple Music 队列……";
+        try
+        {
+            StatusText = await _controls.CheckConnectionAsync() ?? "请求繁忙，请稍后重试。";
+        }
+        catch (Exception ex)
+        {
+            CrashLog.Write(ex, "TestConnection");
+            StatusText = $"连接测试失败：{ex.Message}";
+            if (!_isExiting) MessageBox.Show(this, ex.Message, "连接测试失败", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        finally { button.IsEnabled = true; }
     }
 
     private async void TestStartupPlaybackRecovery_Click(object sender, RoutedEventArgs e)
@@ -1333,22 +1279,27 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private async Task RunRecoveryAsync(bool manual)
     {
-        if (_positionCapture is not null || _recoveryCancellation is not null)
+        if (_recoveryCancellation is not null)
         {
-            StatusText = "请先停止正在运行的检测或位置捕获。";
+            StatusText = "请先停止正在运行的检测。";
             return;
         }
 
         using var cancellation = new CancellationTokenSource();
         _recoveryCancellation = cancellation;
-        if (manual) StatusText = "正在检查，请勿操作鼠标和键盘。";
+        if (manual) StatusText = "正在检查 Apple Music 播放队列……";
         else if (string.IsNullOrEmpty(_hotkeyRegistrationWarning) && string.IsNullOrEmpty(_startupRegistrationWarning))
-            StatusText = "正在等待 Apple Music 窗口……";
+            StatusText = "正在等待 Apple Music……";
         try
         {
             var options = (manual ? _draftSettings : _settings) with { };
-            bool sent = await _startupPlaybackRecoveryService.RunAsync(options, manual, cancellation.Token);
-            StatusText = sent ? "已发送播放指令，请确认队列和歌曲是否正确。" : "Apple Music 正在播放，已跳过。";
+            var result = await _startupPlaybackRecoveryService.RunAsync(options, manual, cancellation.Token);
+            StatusText = result switch
+            {
+                StartupResult.Resumed => "已在后台继续播放 Apple Music。",
+                StartupResult.QueueStarted => "已从待播清单第一首开始播放。",
+                _ => "Apple Music 正在播放，已跳过。"
+            };
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
@@ -1451,7 +1402,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     {
         if (_isExiting) return;
         if (_capturingBox is not null) EndHotkeyCapture();
-        _positionCapture?.Dispose();
         if (_draftSettings != _appliedSnapshot)
         {
             var choice = MessageBox.Show(this, "存在尚未应用的更改。\n\n是：应用并继续关闭\n否：放弃更改并继续关闭\n取消：返回设置窗口", "未应用的更改", MessageBoxButton.YesNoCancel, MessageBoxImage.Warning);
@@ -1516,9 +1466,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         if (_isExiting) return;
         _isExiting = true;
         _recoveryCancellation?.Cancel();
-        _positionCapture?.Dispose();
         _hotkeyService.Dispose();
-        _volumeService.Dispose();
+        _controls.Dispose();
         _lyricsWindow?.Close();
         if (_lyrics.IsValueCreated) _lyrics.Value.FlushCache();
         _trayIconService.Dispose();
@@ -1572,3 +1521,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private void OnPropertyChanged([CallerMemberName] string? name = null) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
 }
+
+
+
+

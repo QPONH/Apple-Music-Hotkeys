@@ -5,7 +5,7 @@ namespace AppleMusicOverlay.Services;
 public sealed record PlaybackSnapshot(string Title, string Artist, string Album, TimeSpan Position, TimeSpan Duration, bool IsPlaying);
 
 /// <summary>
-/// Apple Music playback controls through Windows SMTC.
+/// Read-only lyric metadata and timing. Never used by playback controls.
 /// Deliberately Apple Music only: falling back to "whatever session is current" made the app show
 /// lyrics of unrelated players (browsers, video apps) as soon as Apple Music was closed.
 /// </summary>
@@ -29,99 +29,6 @@ public sealed class SmtcMediaSessionService
 
         if (current is not null && IsAppleMusic(current)) return current;
         return sessions.FirstOrDefault(IsAppleMusic);
-    }
-
-    public Task PreviousAsync(CancellationToken cancellationToken = default) => SkipAsync(next: false, cancellationToken);
-
-    public Task NextAsync(CancellationToken cancellationToken = default) => SkipAsync(next: true, cancellationToken);
-
-    /// <summary>
-    /// Sends a skip command and verifies that the playing track actually changed. The first skip
-    /// after Apple Music starts a new item can be accepted by SMTC but executed by the player as a
-    /// restart of the current song (its queue is not ready yet), which is why the first hot key
-    /// press used to do nothing and the second one worked. At most two commands are sent.
-    /// </summary>
-    private async Task SkipAsync(bool next, CancellationToken cancellationToken)
-    {
-        string? before = await ReadTrackKeyAsync(cancellationToken);
-        bool sent = false;
-        for (int attempt = 0; attempt < 2; attempt++)
-        {
-            try
-            {
-                var session = await GetAppleMusicSessionAsync(cancellationToken);
-                if (session is null)
-                {
-                    _manager = null;
-                    await Task.Delay(TimeSpan.FromMilliseconds(140), cancellationToken);
-                    continue;
-                }
-
-                bool accepted = next
-                    ? await session.TrySkipNextAsync().AsTask(cancellationToken)
-                    : await session.TrySkipPreviousAsync().AsTask(cancellationToken);
-                sent |= accepted;
-                if (accepted && await WaitForTrackChangeAsync(before, cancellationToken)) return;
-            }
-            catch (Exception ex) when (IsSessionGone(ex))
-            {
-                // The session or its manager went stale mid-call; rebuild before retrying.
-            }
-
-            _manager = null;
-            if (attempt == 0) await Task.Delay(TimeSpan.FromMilliseconds(160), cancellationToken);
-        }
-        // A successful skip can still have identical metadata (repeat, duplicate queue entries).
-        if (!sent) throw new InvalidOperationException("未能发送切歌指令，请检查 Apple Music 的播放队列。");
-    }
-
-    private async Task<string?> ReadTrackKeyAsync(CancellationToken cancellationToken)
-    {
-        try
-        {
-            var session = await GetAppleMusicSessionAsync(cancellationToken);
-            if (session is null) return null;
-            var properties = await session.TryGetMediaPropertiesAsync().AsTask(cancellationToken);
-            if (properties is null) return null;
-            return properties.Title + "\n" + ResolveArtist(properties);
-        }
-        catch (Exception ex) when (IsSessionGone(ex))
-        {
-            _manager = null;
-            return null;
-        }
-    }
-
-    private async Task<bool> WaitForTrackChangeAsync(string? before, CancellationToken cancellationToken)
-    {
-        if (string.IsNullOrEmpty(before)) return true;
-        for (int poll = 0; poll < 5; poll++)
-        {
-            await Task.Delay(TimeSpan.FromMilliseconds(80), cancellationToken);
-            string? current = await ReadTrackKeyAsync(cancellationToken);
-            if (!string.IsNullOrEmpty(current) && !string.Equals(current, before, StringComparison.Ordinal)) return true;
-        }
-        return false;
-    }
-
-    public async Task TogglePlayPauseAsync(CancellationToken cancellationToken = default)
-    {
-        for (int attempt = 0; attempt < 2; attempt++)
-        {
-            try
-            {
-                var session = await GetAppleMusicSessionAsync(cancellationToken);
-                if (session is not null && await session.TryTogglePlayPauseAsync().AsTask(cancellationToken)) return;
-            }
-            catch (Exception ex) when (IsSessionGone(ex))
-            {
-                // Retry once with a fresh manager.
-            }
-
-            _manager = null;
-            if (attempt == 0) await Task.Delay(TimeSpan.FromMilliseconds(140), cancellationToken);
-        }
-        throw new InvalidOperationException("没有可控制的 Apple Music 会话，请先打开 Apple Music 并播放音乐。");
     }
 
     public async Task<PlaybackSnapshot?> GetCurrentPlaybackAsync(CancellationToken cancellationToken = default)
@@ -344,25 +251,6 @@ public sealed class SmtcMediaSessionService
         return properties.AlbumArtist ?? string.Empty;
     }
 
-    public async Task<bool> IsAppleMusicPlayingAsync(CancellationToken cancellationToken = default)
-    {
-        var manager = await GetManagerAsync(cancellationToken);
-        foreach (var session in manager.GetSessions())
-        {
-            try
-            {
-                if (!IsAppleMusic(session)) continue;
-                var info = session.GetPlaybackInfo();
-                if (info?.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing) return true;
-            }
-            catch (Exception ex) when (IsSessionGone(ex))
-            {
-                // Session vanished mid-enumeration; ignore it.
-            }
-        }
-        return false;
-    }
-
     private static bool IsAppleMusic(GlobalSystemMediaTransportControlsSession session)
     {
         string source = session.SourceAppUserModelId ?? string.Empty;
@@ -374,3 +262,7 @@ public sealed class SmtcMediaSessionService
             || source.Contains("Apple.Music", StringComparison.OrdinalIgnoreCase);
     }
 }
+
+
+
+

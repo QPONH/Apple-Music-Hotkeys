@@ -1,20 +1,11 @@
-﻿Apple Music Hotkeys  |  Windows x64
+MusicFloat 14.88 · Windows x64
 
-直接运行 MusicFloat.exe。Windows x64 单文件版已包含 .NET 8 桌面运行时。
-可在「当前控制 → 悬浮歌词」调整歌词来源顺序、翻译与排版。详见源码根目录 README.md。
+从托盘退出旧版，普通双击运行 MusicFloat.exe。请单独打开 Apple Music，保留待播清单。
+如遇 0x80040154，请把程序放入新目录，用普通权限启动两个程序，再点“仅测试连接”。
+在「通用设置 → 开机自动播放」勾选「没有当前曲目时，播放待播清单第一首」。
+点「检查（运行一次）」测试。确认后勾选「启用」并点「应用」。
+可以在不同虚拟桌面使用。已暂停时继续当前歌曲，已在播放时跳过。
+仅运行一次可用 MusicFloat.exe --play-once。
+Ctrl + Shift + 上下方向键调整播放器音量，左右方向键切歌，空格键配合同样的修饰键播放或暂停。
+详细说明见 README.md，许可见 LICENSE。
 
-先打开 Apple Music 桌面版并播放音乐。
-Ctrl + Shift + 左 / 右    上一曲 / 下一曲
-Ctrl + Shift + 空格       播放 / 暂停
-Ctrl + Shift + 上 / 下    Apple Music 应用音量 ±5 个百分点
-
-在「当前控制」启用悬浮歌词。修改设置后点「应用」保存。
-在「通用设置 → 开机自动播放」选择「鼠标双击第一首」，先捕获歌曲位置。
-双击间隔默认 120 毫秒，可设 50–1000 毫秒。请先暂停音乐，再点「检查（运行一次）」。
-检查会使用当前输入并实际操作 Apple Music，不会写入设置。测试时请勿操作键鼠。
-
-左键点击托盘图标打开设置，右键退出。
-配置、缓存和日志保存在 %LOCALAPPDATA%\AppleMusicOverlay。
-使用说明和源码 https://github.com/QPONH/Apple-Music-Hotkeys
-上游 https://github.com/Adudumax/MusicFloat
-许可 GPL-3.0-only，见 LICENSE。
