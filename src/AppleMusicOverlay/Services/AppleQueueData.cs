@@ -48,7 +48,14 @@ internal sealed class AppleQueueData
 
     internal AppleQueueState Queue()
     {
-        int sections = Field(Field(_root, "responseDict"), "Sections");
+        int response = Field(_root, "responseDict");
+        int sections = FindField(response, "Sections");
+        // During cold start an empty queue can contain just the autoplay flags.
+        if (sections == 0)
+        {
+            if (FindField(response, "AutoPlaySupported") != 0) return default;
+            throw Invalid();
+        }
         var (at, size) = Block(sections, 10, _refSize);
         if (size > 128) throw Invalid();
         ulong current = 0, next = 0;
@@ -117,12 +124,18 @@ internal sealed class AppleQueueData
 
     private int Field(int obj, string key)
     {
+        int value = FindField(obj, key);
+        return value != 0 ? value : throw Invalid();
+    }
+
+    private int FindField(int obj, string key)
+    {
         var (at, count) = Block(obj, 13, 2 * _refSize);
         if (count > 1024) throw Invalid();
         for (int i = 0; i < count; ++i)
             if (Text(Ref(at + i * _refSize)) == key)
                 return Ref(at + (count + i) * _refSize);
-        throw Invalid();
+        return 0;
     }
 }
 

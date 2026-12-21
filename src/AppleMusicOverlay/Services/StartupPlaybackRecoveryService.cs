@@ -23,19 +23,13 @@ internal sealed class StartupPlaybackRecoveryService
             token.ThrowIfCancellationRequested();
             using var gate = new Mutex(false, @"Local\MusicFloat.AppleMusic.Playback", out bool first);
             if (!first) throw new InvalidOperationException("已有自动播放请求正在运行。");
-            // The process can appear before the library accepts requests. Establish the
-            // connection on the first read and reconnect after a failed read only.
+            // Keep one connection while the queue loads. Retrying a queue read
+            // must not repeat MediaAppStarting on every poll.
             AppleMusicAgent? agent = null;
-            async Task<AppleQueueState> Read(CancellationToken ct)
+            Task<AppleQueueState> Read(CancellationToken ct)
             {
-                agent ??= new AppleMusicAgent(service);
-                try { return await agent.ReadAsync(ct); }
-                catch
-                {
-                    agent.Dispose();
-                    agent = null;
-                    throw;
-                }
+                agent ??= new AppleMusicAgent(player, service, ct);
+                return agent.ReadAsync(ct);
             }
             try
             {

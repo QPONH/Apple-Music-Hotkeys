@@ -139,6 +139,18 @@ try
     Check(new AppleQueueData(sample).Queue() == new AppleQueueState(22110000123, 2345), "queue identities");
     var history = Convert.FromBase64String("YnBsaXN0MDDSAQIDBFNlcnJccmVzcG9uc2VEaWN0EADRBQZYU2VjdGlvbnOiBw/SCAkKDlVpdGVtc1RraW5koQvRDA1VcHFpSUQRA3hXaGlzdG9yedIICRARoFRtYWluCA0RHiAjLC80Oj9BREpNVVpbAAAAAAAAAQEAAAAAAAAAEgAAAAAAAAAAAAAAAAAAAGA=");
     Check(new AppleQueueData(history).Queue() == default, "history excluded");
+    var flags = Convert.FromBase64String("YnBsaXN0MDDSAQIDBFNlcnJccmVzcG9uc2VEaWN0EADTBQYHCAkJXxARQXV0b1BsYXlTdXBwb3J0ZWRfEA9BdXRvUGxheUVuYWJsZWReQXV0b1BsYXlBY3RpdmUJCAgNER4gJztNXF0AAAAAAAABAQAAAAAAAAAKAAAAAAAAAAAAAAAAAAAAXg==");
+    Check(new AppleQueueData(flags).Queue() == default, "autoplay flags without sections = pending queue");
+    flags[Array.IndexOf(flags, (byte)'A')] = (byte)'X';
+    try { _ = new AppleQueueData(flags).Queue(); Check(false, "unknown reply accepted"); }
+    catch (InvalidDataException) { Check(true, "unknown queue schema rejected"); }
+    using (var self = System.Diagnostics.Process.GetCurrentProcess())
+    {
+        try { using var blocked = new AppleMusicAgent(self, self, default); Check(false, "connected before player"); }
+        catch (InvalidOperationException e) { Check(e.Message.Contains("播放控件"), "unready player blocked before COM"); }
+        try { using var cancelled = new AppleMusicAgent(self, self, new CancellationToken(true)); Check(false, "connected after cancel"); }
+        catch (OperationCanceledException) { Check(true, "cancellation before library registration"); }
+    }
     try { _ = new AppleQueueData(sample[..30]); Check(false,"truncated data"); }
     catch (InvalidDataException) { Check(true,"truncated data rejected"); }
     try { _ = new AppleQueueData(Convert.FromBase64String("YnBsaXN0MDDRAQJTZXJyESNPCAsPAAAAAAAAAQEAAAAAAAAAAwAAAAAAAAAAAAAAAAAAABI=")); }
@@ -169,6 +181,8 @@ try
     Check(await Recover([ready], active:true) == "AlreadyPlaying" && calls == 0, "skip when playing");
     Check(await Recover([ready]) == "Resumed" && calls == 1 && target == 0 && polls == 0, "resume immediately without skipping");
     Check(await Recover([ready], unavailable:3) == "Resumed" && calls == 1 && polls == 3, "library startup retries");
+    Check(await Recover([default, cold], unavailable:4) == "QueueStarted" && calls == 1 && polls == 5, "wait for UI then empty then populated queue");
+    Check(await Recover([ready], unavailable:100) == "blocked" && calls == 0 && polls == 60, "never issue play while startup remains blocked");
     Check(await Recover([..new AppleQueueState[16], cold]) == "QueueStarted" && polls == 16 && calls == 1, "slow queue loading");
     Check(await Recover([ready], failPlay:true) == "blocked" && calls == 1, "never retry failed play");
     Check(await Recover([default, ready], false) == "Resumed" && calls == 1 && target == 0, "resume only as soon as current loads");

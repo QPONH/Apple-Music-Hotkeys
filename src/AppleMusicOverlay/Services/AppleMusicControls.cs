@@ -76,7 +76,7 @@ internal sealed class AppleMusicControls : IDisposable
             Close();
             _player = await StartupPlaybackRecoveryService.WaitForProcessAsync("AppleMusic", 1, token);
             _server = await StartupPlaybackRecoveryService.WaitForProcessAsync("AMPLibraryAgent", 1, token);
-            _agent = new AppleMusicAgent(_server);
+            _agent = new AppleMusicAgent(_player, _server, token);
             if (_volumePid != _server.Id)
             {
                 _volumePid = _server.Id;

@@ -391,7 +391,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         if (_settings.HideWindowOnStartup && !_trayIconService.IsIconAvailable)
             StatusText = "托盘暂不可用，设置窗口将保持可见。";
         if (_settings.HideWindowOnStartup) ShowTrayHintIfNeeded();
-        if (_settings.StartupPlaybackRecovery) _ = RunRecoveryAsync(manual: false);
+        if (_settings.StartupPlaybackRecovery && !Environment.GetCommandLineArgs().Contains("--skip-autoplay"))
+            _ = RunRecoveryAsync(manual: false);
         if (!string.IsNullOrWhiteSpace(_startupRegistrationWarning))
             StatusText = _startupRegistrationWarning;
     }

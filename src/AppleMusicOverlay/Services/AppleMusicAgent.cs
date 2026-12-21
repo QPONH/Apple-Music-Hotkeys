@@ -3,6 +3,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text;
+using System.Windows.Automation;
 using Microsoft.Win32.SafeHandles;
 using WinRT;
 using Windows.Foundation;
@@ -93,11 +94,42 @@ internal sealed class AppleMusicAgent : IDisposable
             new FileInfo(file).Length == expected.Length && File.ReadAllBytes(file).AsSpan().SequenceEqual(expected);
     }
 
-    internal AppleMusicAgent(Process agent)
+    // The processes and even the top-level window can exist during startup or
+    // behind a fatal dialog. Even PlayQueueToggleButton is enabled on the
+    // startup shell. Volume and shuffle become enabled after library startup.
+    // Called only when connecting, on the playback worker. Never click it.
+    private static bool PlayerReady(Process player)
     {
+        player.Refresh();
+        nint window = player.MainWindowHandle;
+        if (window == 0 || player.HasExited) return false;
+        try
+        {
+            var root = AutomationElement.FromHandle(window);
+            if (root.Current.ProcessId != player.Id) return false;
+            var id = AutomationElement.AutomationIdProperty;
+            return root.FindFirst(TreeScope.Descendants, new AndCondition(
+                new OrCondition(new PropertyCondition(id, "VolumeButton"),
+                    new PropertyCondition(id, "ShuffleButton"),
+                    new PropertyCondition(id, "TransportControl_PlayPauseStop")),
+                new PropertyCondition(AutomationElement.IsEnabledProperty, true))) != null;
+        }
+        catch (Exception ex) when (ex is ElementNotAvailableException or COMException or ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    internal AppleMusicAgent(Process player, Process agent, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (player.ProcessName != "AppleMusic" || !IsInstalledProcess(player) || !PlayerReady(player))
+            throw new InvalidOperationException("Apple Music 尚未就绪，请等待主界面的播放控件可用。");
+        token.ThrowIfCancellationRequested();
         if (!IsInstalledProcess(agent) || agent.ProcessName != "AMPLibraryAgent")
             throw new InvalidOperationException("未找到 Apple Music 资料库服务。");
-        string folder = Path.GetDirectoryName(agent.MainModule!.FileName)!;
+        string? folder = Path.GetDirectoryName(agent.MainModule?.FileName);
+        if (string.IsNullOrEmpty(folder)) throw new InvalidOperationException("Apple Music 资料库服务正在启动。");
         EnsureProxy(Path.Combine(folder, ProxyFile));
         try
         {
@@ -113,8 +145,11 @@ internal sealed class AppleMusicAgent : IDisposable
             if (status != 0) throw new InvalidOperationException($"Apple Music 连接失败（{status}）。");
             _setup = true;
             if (server != agent.Id || agent.HasExited) throw new InvalidOperationException("Apple Music 服务已重启。");
-            // Select the music domain on this connection. An already-running music
-            // client can report 9039 here. Only a valid queue reply establishes readiness.
+            // This call selects the music domain for queue and hotkey commands.
+            // If sent before Apple Music registers, it claims the first client
+            // slot and the real player fails with 9039. Never use it as a probe.
+            token.ThrowIfCancellationRequested();
+            if (player.HasExited || agent.HasExited) throw new InvalidOperationException("Apple Music 已重新启动。");
             Check(Method<Starting>(11)(_library, 1, out var reply), "选择音乐资料库");
             WindowsDeleteString(reply);
         }

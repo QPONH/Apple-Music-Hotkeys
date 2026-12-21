@@ -1,4 +1,4 @@
-MusicFloat 14.98 · Windows x64
+MusicFloat 14.99 · Windows x64
 
 双击运行 MusicFloat.exe。默认打开「快捷键」，所有设置自动保存。
 点击键帽后按下组合键，按 Esc 取消。Ctrl + Shift + 左右方向键切歌，上下方向键调音量，空格键配合同样的修饰键播放或暂停。
