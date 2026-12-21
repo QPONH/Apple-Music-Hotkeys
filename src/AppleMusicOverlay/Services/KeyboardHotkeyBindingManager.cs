@@ -47,6 +47,6 @@ public static class KeyboardHotkeyBindingManager
             }
         }
         Hotkeys[action].Set(settings, normalized);
-        return new(true, string.IsNullOrWhiteSpace(normalized) ? "点击“应用”后清除快捷键。" : $"已录入 {normalized}，点击“应用”后生效。");
+        return new(true, string.IsNullOrWhiteSpace(normalized) ? "已清除快捷键。" : $"快捷键 {normalized} 已生效。");
     }
 }

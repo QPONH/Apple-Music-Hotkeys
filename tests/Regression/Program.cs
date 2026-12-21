@@ -1,6 +1,9 @@
 using System.Text.Json;
+using System.Windows.Interop;
+using System.Windows.Media;
 using AppleMusicOverlay.Models;
 using AppleMusicOverlay.Services;
+using AppleMusicOverlay.Views;
 
 int passed = 0;
 void Check(bool condition, string label)
@@ -11,24 +14,125 @@ void Check(bool condition, string label)
 
 try
 {
+    Exception? layoutError = null;
+    var layoutThread = new Thread(() =>
+    {
+        try
+        {
+            const string sentence = "月光落在安静的湖面上微风轻轻吹过远处的山";
+            var column = VerticalLyrics.SplitColumn(sentence, 24, 120, false);
+            Check(column.Parts.Count > 1 && string.Concat(column.Parts.Select(p => p.Text.Replace("\n",""))) == sentence,
+                "vertical segments retain the complete line");
+            Check(column.IndexAt(0) == 0 && column.IndexAt(column.Parts[1].Start) == 1 &&
+                column.IndexAt(1) == column.Parts.Count - 1 && column.IndexAt(-1) == 0, "vertical segment timing and seek");
+            var preview = VerticalLyrics.SplitColumn(sentence, 24, 120, false, true);
+            Check(preview.HasMore && preview.Parts.Single() == column.Parts[0], "next line preview uses first segment");
+            Check(VerticalLyrics.SplitColumn(sentence, 24, 5000, false).Parts.Count == 1, "tall single column");
+            var emoji = VerticalLyrics.SplitColumn("月👩‍🎤e\u0301云", 28, 1, false);
+            Check(emoji.Parts.Select(p=>p.Text).SequenceEqual(new[]{"月","👩‍🎤","e\u0301","云"}), "tiny height preserves emoji and combining marks");
+            var words = VerticalLyrics.SplitColumn("Every morning breaks", 24, 1, false);
+            Check(words.Parts.Select(p=>p.Text).SequenceEqual(new[]{"Every","morning","breaks"}), "upright word boundaries");
+            var rotated = VerticalLyrics.SplitColumn("Summer sunshine in the morning", 18, 107, true);
+            Check(rotated.Rotated && rotated.Parts.Count > 1 && string.Join(" ",rotated.Parts.Select(p=>p.Text)) == "Summer sunshine in the morning",
+                "rotated phrase splits on words");
+            Check(column.Parts.All(p => {
+                var block = VerticalLyrics.ColumnText(p.Text, 24, false);
+                block.Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
+                return block.DesiredSize.Height <= 120.01 && block.TextWrapping == System.Windows.TextWrapping.NoWrap;
+            }), "measured single-column fit");
+            var marker = Path.Combine(AppPaths.SettingsDirectory, "render-startup");
+            var normal = new RenderRecovery();
+            normal.Begin(false);
+            Check(RenderOptions.ProcessRenderMode == RenderMode.Default && File.Exists(marker), "WPF selects rendering by default");
+            Check(!normal.TryRecover(new InvalidOperationException()), "unrelated exceptions keep the selected renderer");
+            normal.Complete();
+            Check(!File.Exists(marker), "successful startup clears the marker");
+            normal.Begin(false);
+            var recovery = new RenderRecovery();
+            recovery.Begin(false);
+            recovery.Complete();
+            Check(RenderOptions.ProcessRenderMode == RenderMode.SoftwareOnly && File.Exists(marker), "interrupted startup uses software fallback");
+            RenderOptions.ProcessRenderMode = RenderMode.Default;
+            var retry = new RenderRecovery();
+            retry.Begin(false);
+            Check(RenderOptions.ProcessRenderMode == RenderMode.Default, "a single interruption does not permanently disable acceleration");
+            new RenderRecovery().Begin(false);
+            Check(RenderOptions.ProcessRenderMode == RenderMode.SoftwareOnly, "interrupted retry retains software rendering");
+            RenderOptions.ProcessRenderMode = RenderMode.Default;
+            new RenderRecovery().Begin(false);
+            Check(RenderOptions.ProcessRenderMode == RenderMode.SoftwareOnly, "avoid repeated startup failures");
+            RenderOptions.ProcessRenderMode = RenderMode.Default;
+            File.WriteAllText(marker, "software 14.94.0.0");
+            normal.Begin(false);
+            normal.Complete();
+            Check(RenderOptions.ProcessRenderMode == RenderMode.Default && !File.Exists(marker), "new versions retry WPF default");
+            var failure = new Exception("wrapped", new System.Runtime.InteropServices.COMException("render", unchecked((int)0x88980406)));
+            Check(normal.TryRecover(failure) && !normal.TryRecover(failure) && RenderOptions.ProcessRenderMode == RenderMode.SoftwareOnly,
+                "render failure switches once without a retry loop");
+            normal.Complete();
+            Check(File.Exists(marker), "render failure persists after startup");
+            File.Delete(marker);
+            RenderOptions.ProcessRenderMode = RenderMode.Default;
+            var legacy = JsonSerializer.Deserialize<OverlaySettings>("""{"SoftwareRendering":true,"StartWithWindows":true}""")!;
+            new RenderRecovery().Begin(legacy.LegacySoftwareRendering);
+            legacy.LegacySoftwareRendering = false;
+            Check(RenderOptions.ProcessRenderMode == RenderMode.SoftwareOnly && legacy.StartWithWindows &&
+                !JsonSerializer.Serialize(legacy).Contains("SoftwareRendering"), "legacy software preference migrates without changing login startup");
+            RenderOptions.ProcessRenderMode = RenderMode.Default;
+        }
+        catch(Exception ex) { layoutError = ex; }
+    });
+    layoutThread.SetApartmentState(ApartmentState.STA);
+    layoutThread.Start();
+    layoutThread.Join();
+    if (layoutError != null) throw layoutError;
+    Check(LyricStyle.Normalize("ffc012") == "#FFC012" && LyricStyle.Normalize("#f0a") == "#FF00AA", "hex normalization");
+    Check(!LyricStyle.TryParseColor("#G12345", out _) && !LyricStyle.TryParseColor("#12345", out _), "invalid hex");
+    Check(LyricStyle.ToHsv(System.Windows.Media.Colors.White, .6) == (.6, 0, 1), "retain hue on white");
+    Check(LyricStyle.ToHex(LyricStyle.FromHsv(1, 1, 1)) == "#FF0000", "red at hue boundary");
+    Check(LyricStyle.ToHex(LyricStyle.FromHsv(.5, 1, 1)) == "#00FFFF", "cyan at midpoint");
+    for (int r = 0; r <= 255; r += 17)
+    for (int g = 0; g <= 255; g += 17)
+    for (int b = 0; b <= 255; b += 17)
+    {
+        var rgb = System.Windows.Media.Color.FromRgb((byte)r, (byte)g, (byte)b);
+        var (hue, saturation, value) = LyricStyle.ToHsv(rgb);
+        if (LyricStyle.FromHsv(hue, saturation, value) != rgb) throw new InvalidOperationException($"HSV roundtrip {rgb}");
+    }
+    Check(true, "4096 colors roundtrip");
     Check(AppleMusicControls.Step(.99,true)==1 && AppleMusicControls.Step(.01,false)==0, "volume limits");
     const int classNotRegistered = unchecked((int)0x80040154);
     Check(AppleMusicAgent.ConnectionHint(classNotRegistered, true).Contains("管理员"), "elevated class activation hint");
     Check(AppleMusicAgent.ConnectionHint(classNotRegistered, false).Contains("同一 Windows 用户"), "normal activation hint");
     Check(AppleMusicAgent.ConnectionHint(unchecked((int)0x80070005), true).Contains("管理员"), "access denied hint");
     Check(AppleMusicAgent.ConnectionHint(unchecked((int)0x80004005), true) == "", "no unrelated permission hint");
-    Check(AppleMusicControls.DescribeQueue(new(1,2)).Contains("当前曲目"), "connection with current track");
-    Check(AppleMusicControls.DescribeQueue(new(0,2)).Contains("首曲选项"), "connection with pending track");
-    Check(AppleMusicControls.DescribeQueue(default).Contains("连接正常"), "empty queue is connected");
     Check(Math.Abs(AppleMusicControls.Step(.5,false)-.45)<1e-8, "volume step");
     var storage = new OverlaySettingsService();
     File.WriteAllText(AppPaths.SettingsFilePath, """{"RecoveryWaitSeconds":17,"RecoverySongMethod":"Keyboard","OldKey":true}""");
     var settings = storage.Load();
-    Check(settings.AllowQueueFallback && settings.RecoveryWaitSeconds == 17, "legacy settings");
-    var draft = settings with { AllowQueueFallback = false };
+    Check(settings.AllowQueueFallback && !JsonSerializer.Serialize(settings).Contains("RecoveryWaitSeconds"), "ignore obsolete delay");
+    Check(settings.LyricsTranslationFontSize == 16, "old settings default translation size");
+    Check(OverlaySettings.NormalizeTranslationSize(7) == 8 && OverlaySettings.NormalizeTranslationSize(99) == 96,
+        "translation size limits");
+    Check(OverlaySettings.NormalizeTranslationSize(double.NaN) == 16 && OverlaySettings.NormalizeTranslationSize(double.PositiveInfinity) == 16,
+        "invalid translation size fallback");
+    var draft = settings with { AllowQueueFallback = false, LyricsTranslationFontSize = OverlaySettings.NormalizeTranslationSize(23.75) };
     Check(settings != draft && settings.AllowQueueFallback, "independent draft");
     storage.Save(draft);
     Check(storage.Load() == draft && !draft.AllowQueueFallback, "round trip");
+    var spacing = draft with { LyricsSidePadding = -12, LyricsColumnGap = -8 };
+    storage.Save(spacing);
+    Check(storage.Load() == spacing && spacing.LyricsSidePadding == -12 && spacing.LyricsColumnGap == -8,
+        "negative spacing survives save and reload");
+    Check((spacing with { LyricsSidePadding = int.MinValue, LyricsColumnGap = int.MinValue })
+        is { LyricsSidePadding: -36, LyricsColumnGap: -40 }, "negative spacing limits");
+    Check((spacing with { LyricsSidePadding = int.MaxValue, LyricsColumnGap = int.MaxValue })
+        is { LyricsSidePadding: 36, LyricsColumnGap: 40 }, "positive spacing limits");
+    Check(new OverlaySettings() is { LyricsSidePadding: 6, LyricsColumnGap: 4 }, "spacing defaults unchanged");
+    storage.Save(draft);
+    var saved = storage.Load();
+    Check(saved.LyricsTranslationFontSize == 23.75 && saved.LyricsFontSize == settings.LyricsFontSize &&
+        settings.LyricsTranslationFontSize == 16, "fractional translation size independent of original and draft");
     // Synthetic binary plists without any user material. Verify the first logical item,
     // 64-bit identities, and the distinction between playback history and pending rows.
     var sample = Convert.FromBase64String("YnBsaXN0MDDSAQIDBFNlcnJccmVzcG9uc2VEaWN0EADRBQZYU2VjdGlvbnOkBw8UGdIICQoOVWl0ZW1zVGtpbmShC9EMDVVwcWlJRBBkV2hpc3RvcnnSCAkQE6ER0QwSEQkpVm1hbnVhbNIICRUYoRbRDBcRAU1UbWFpbtIICRodoRvRDBwTAAAABSXb0/tXY3VycmVudAgNER4gIywxNjxBQ0ZMTlZbXWBjam9xdHd8gYOGjwAAAAAAAAEBAAAAAAAAAB4AAAAAAAAAAAAAAAAAAACX");
@@ -40,20 +144,22 @@ try
     try { _ = new AppleQueueData(Convert.FromBase64String("YnBsaXN0MDDRAQJTZXJyESNPCAsPAAAAAAAAAQEAAAAAAAAAAwAAAAAAAAAAAAAAAAAAABI=")); }
     catch (InvalidOperationException e) { Check(e.Message.Contains("9039"),"agent error"); }
 
-    int calls = 0;
+    int calls = 0, polls = 0;
     ulong target = 0;
     async Task<string> Recover(AppleQueueState[] states, bool allow = true, bool active = false,
-        bool output = true, CancellationToken token = default)
+        bool output = true, CancellationToken token = default, int unavailable = 0, bool failPlay = false)
     {
-        calls = 0;
+        calls = polls = 0;
         target = 0;
         int read = 0;
         try
         {
-            return (await StartupPlaybackRecoveryService.StartAsync(allow,
-                _ => Task.FromResult(states[Math.Min(read++, states.Length - 1)]),
-                (item, _) => { calls++; target = item; return Task.CompletedTask; },
-                () => active || (output && calls > 0), (_, ct) => Task.Delay(0, ct), token)).ToString();
+            return (await StartupPlaybackRecoveryService.StartAsync(() => allow,
+                _ => unavailable-- > 0 ? throw new InvalidOperationException("loading") :
+                    Task.FromResult(states[Math.Min(read++, states.Length - 1)]),
+                (item, _) => { calls++; target = item; if (failPlay) throw new InvalidOperationException(); return Task.CompletedTask; },
+                () => active || (output && calls > 0),
+                (ms, ct) => { if (calls == 0) polls++; return Task.Delay(0, ct); }, token)).ToString();
         }
         catch (InvalidOperationException) { return "blocked"; }
         catch (TimeoutException) { return "timeout"; }
@@ -61,7 +167,11 @@ try
     }
     AppleQueueState ready = new(28, 29), cold = new(0, 90);
     Check(await Recover([ready], active:true) == "AlreadyPlaying" && calls == 0, "skip when playing");
-    Check(await Recover([ready]) == "Resumed" && calls == 1 && target == 0, "resume without skipping");
+    Check(await Recover([ready]) == "Resumed" && calls == 1 && target == 0 && polls == 0, "resume immediately without skipping");
+    Check(await Recover([ready], unavailable:3) == "Resumed" && calls == 1 && polls == 3, "library startup retries");
+    Check(await Recover([..new AppleQueueState[16], cold]) == "QueueStarted" && polls == 16 && calls == 1, "slow queue loading");
+    Check(await Recover([ready], failPlay:true) == "blocked" && calls == 1, "never retry failed play");
+    Check(await Recover([default, ready], false) == "Resumed" && calls == 1 && target == 0, "resume only as soon as current loads");
     Check(await Recover([default, cold]) == "QueueStarted" && calls == 1 && target == 90, "cold start with delayed queue");
     Check(await Recover([cold], false) == "blocked" && calls == 0, "resume only");
     Check(await Recover([default]) == "blocked" && calls == 0, "empty queue");
@@ -84,17 +194,25 @@ try
             Lines = new[] { new { Start = 1, Text = "Some other lyrics" } } }
     }));
     var lyrics = new LyricsService(new());
+    int changes = 0;
+    lyrics.CacheKeysChanged += () => changes++;
+    var keys = new HashSet<string> { key };
+    Check(lyrics.CacheCounts(keys) == (2,1) && changes == 0, "reading cache stats does not trigger refresh");
     var playlist = new PlaylistCacheService(lyrics);
     var songs = await playlist.ScanAsync("First song - Artist\nFIRST  SONG | Artist");
     Check(songs.Count == 1 && lyrics.GetCachedKeys().Count == 2, "playlist de-duplication and cache loading");
     Check(playlist.Prune(songs) == 1, "prune only entries outside playlist");
+    Check(lyrics.CacheCounts(keys) == (1,1) && changes == 1 && playlist.Prune(songs)==0 && changes==1,
+        "one notification per prune change");
     lyrics.FlushCache();
     var reloaded = new LyricsService(new());
+    reloaded.CacheKeysChanged += () => changes++;
     Check(reloaded.GetCachedKeys().SequenceEqual(new[] { key }), "prune survives immediate restart");
     var hit = await reloaded.GetLyricsAsync("First song", "Artist", null, TimeSpan.Zero);
     Check(hit.Lyrics?.Source == "lrclib" && hit.Lyrics.Lines[0].Text == "First line", "source and ordering survive restart");
     Check(!reloaded.BlockSource("First song", "Artist", "lrclib") && reloaded.GetCachedKeys().Count == 0, "reject one provider");
     reloaded.ClearCache();
+    Check(reloaded.CacheCounts(keys) == (0,0) && changes == 2, "reject updates stats and empty clear stays idle");
     await Task.Delay(650);
     Check(!File.Exists(cache), "pending writes cannot resurrect cache");
     var rows = AppleMusicWindowService.ParseOutput("Song\tArtist\tAlbum\t1:02:03\r\nMissing fields\n");
@@ -178,6 +296,9 @@ try
     var restart = new LyricsService(new());
     var again = await restart.GetLyricsAsync("Medicine",credits+" — Medicine","",TimeSpan.FromSeconds(118),wantTranslation:true,priority:"netease");
     Check(again.Lyrics?.Lines[0].Translation=="中文一","translated lookup after restart");
+    restart.CacheKeysChanged += () => changes++;
+    restart.ClearCache();
+    Check(changes == 3 && restart.CacheCounts(keys) == (0,0), "non-empty clear sends one update");
     Console.WriteLine($"Passed {passed} checks.");
 }
 finally

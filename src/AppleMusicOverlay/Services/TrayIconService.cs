@@ -259,12 +259,29 @@ public sealed class TrayIconService : IDisposable
         }
     }
 
+    private sealed class TrayColors : Forms.ProfessionalColorTable
+    {
+        public override Color ToolStripDropDownBackground => Color.FromArgb(22, 31, 46);
+        public override Color MenuBorder => Color.FromArgb(43, 57, 77);
+        public override Color MenuItemSelected => Color.FromArgb(23, 61, 66);
+        public override Color MenuItemBorder => MenuItemSelected;
+        public override Color SeparatorDark => MenuBorder;
+        public override Color SeparatorLight => MenuBorder;
+    }
+
     private Forms.ContextMenuStrip BuildMenu()
     {
-        var menu = new Forms.ContextMenuStrip();
+        var menu = new Forms.ContextMenuStrip { ShowImageMargin = false };
+        if (!Forms.SystemInformation.HighContrast)
+        {
+            menu.Renderer = new Forms.ToolStripProfessionalRenderer(new TrayColors());
+            menu.ForeColor = Color.FromArgb(237, 244, 251);
+        }
         menu.Items.Add(new Forms.ToolStripMenuItem("打开设置", null, (_, _) => PostToOwner(_openSettings)));
         menu.Items.Add(new Forms.ToolStripSeparator());
         menu.Items.Add(new Forms.ToolStripMenuItem("退出", null, (_, _) => PostToOwner(_exitApplication)));
+        foreach (Forms.ToolStripItem item in menu.Items)
+            if (item is Forms.ToolStripMenuItem) item.Padding = new Forms.Padding(12, 6, 12, 6);
         return menu;
     }
 

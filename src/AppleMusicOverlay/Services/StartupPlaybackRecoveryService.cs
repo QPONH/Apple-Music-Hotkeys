@@ -1,7 +1,7 @@
-using AppleMusicOverlay.Models;
 using NAudio.CoreAudioApi;
 using NAudio.CoreAudioApi.Interfaces;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 
 namespace AppleMusicOverlay.Services;
 
@@ -9,11 +9,10 @@ internal enum StartupResult { AlreadyPlaying, Resumed, QueueStarted }
 
 internal sealed class StartupPlaybackRecoveryService
 {
-    public Task<StartupResult> RunAsync(OverlaySettings settings, bool manual, CancellationToken token) =>
+    public Task<StartupResult> RunAsync(Func<bool> allowQueue, bool manual, CancellationToken token) =>
         Task.Run(async () =>
         {
             using var player = await WaitForProcessAsync("AppleMusic", manual ? 1 : 120, token);
-            await Task.Delay(TimeSpan.FromSeconds(Math.Clamp(settings.RecoveryWaitSeconds, 0, 600)), token);
             using var service = await WaitForProcessAsync("AMPLibraryAgent", manual ? 5 : 30, token);
             bool Playing()
             {
@@ -24,8 +23,26 @@ internal sealed class StartupPlaybackRecoveryService
             token.ThrowIfCancellationRequested();
             using var gate = new Mutex(false, @"Local\MusicFloat.AppleMusic.Playback", out bool first);
             if (!first) throw new InvalidOperationException("已有自动播放请求正在运行。");
-            using var agent = new AppleMusicAgent(service);
-            return await StartAsync(settings.AllowQueueFallback, agent.ReadAsync, agent.PlayAsync, Playing, Task.Delay, token);
+            // The process can appear before the library accepts requests. Establish the
+            // connection on the first read and reconnect after a failed read only.
+            AppleMusicAgent? agent = null;
+            async Task<AppleQueueState> Read(CancellationToken ct)
+            {
+                agent ??= new AppleMusicAgent(service);
+                try { return await agent.ReadAsync(ct); }
+                catch
+                {
+                    agent.Dispose();
+                    agent = null;
+                    throw;
+                }
+            }
+            try
+            {
+                return await StartAsync(allowQueue, Read,
+                    (item, ct) => agent!.PlayAsync(item, ct), Playing, Task.Delay, token);
+            }
+            finally { agent?.Dispose(); }
         }, token);
 
     internal static async Task<Process> WaitForProcessAsync(string name, int tries, CancellationToken token)
@@ -71,20 +88,41 @@ internal sealed class StartupPlaybackRecoveryService
         return false;
     }
 
-    internal static async Task<StartupResult> StartAsync(bool allowQueue,
+    internal static async Task<StartupResult> StartAsync(Func<bool> allowQueue,
         Func<CancellationToken, Task<AppleQueueState>> read,
         Func<ulong, CancellationToken, Task> play, Func<bool> playing,
         Func<int, CancellationToken, Task> delay, CancellationToken token)
     {
+        const int pollMs = 500, maxPolls = 60;
+        using var readiness = CancellationTokenSource.CreateLinkedTokenSource(token);
+        readiness.CancelAfter(TimeSpan.FromSeconds(30));
         for (int attempt = 0; ; ++attempt)
         {
             token.ThrowIfCancellationRequested();
             if (playing()) return StartupResult.AlreadyPlaying;
-            var state = await read(token);
+            AppleQueueState state;
+            try
+            {
+                // Probe immediately. Only queue reads may be retried, never Play.
+                state = await read(readiness.Token);
+            }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested && readiness.IsCancellationRequested)
+            {
+                throw new TimeoutException("等待 Apple Music 加载播放队列超时。");
+            }
+            catch (Exception ex) when (attempt < maxPolls && !readiness.IsCancellationRequested &&
+                (ex is InvalidOperationException or TimeoutException ||
+                 ex is COMException && ex.HResult != unchecked((int)0x80070005)))
+            {
+                await delay(pollMs, token);
+                continue;
+            }
             token.ThrowIfCancellationRequested();
             if (playing()) return StartupResult.AlreadyPlaying;
-            if (state.Current != 0 || (allowQueue && state.Next != 0))
+            if (state.Current != 0 || state.Next != 0)
             {
+                if (state.Current == 0 && !allowQueue())
+                    throw new InvalidOperationException("没有可续播的曲目。请勾选允许播放待播清单第一首。");
                 // Play resumes an existing current item. Only address a specific queue
                 // item if there is no current song. Never toggle or skip on timeout.
                 bool resume = state.Current != 0;
@@ -96,10 +134,9 @@ internal sealed class StartupPlaybackRecoveryService
                 }
                 throw new TimeoutException("已请求播放，12 秒内未检测到 Apple Music 音频输出。");
             }
-            if (!allowQueue && state.Next != 0)
-                throw new InvalidOperationException("没有可续播的曲目。请勾选允许播放待播清单第一首。");
-            if (attempt == 10) throw new InvalidOperationException("未找到可播放的歌曲，请先在 Apple Music 中保留待播清单。");
-            await delay(500, token);
+            if (attempt >= maxPolls || readiness.IsCancellationRequested)
+                throw new InvalidOperationException("未找到可播放的歌曲，请先在 Apple Music 中保留待播清单。");
+            await delay(pollMs, token);
         }
     }
 }

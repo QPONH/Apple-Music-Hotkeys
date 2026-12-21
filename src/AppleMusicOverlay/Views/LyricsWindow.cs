@@ -18,16 +18,16 @@ public sealed partial class LyricsWindow : Window
     private const uint SwpNoActivate = 0x0010;
     private static readonly IntPtr HwndTopmost = new(-1);
 
+    private readonly LyricColors _colors;
     private readonly LyricsService _service;
-    private readonly OverlaySettings _settings;
+    private OverlaySettings _settings;
     private readonly OverlaySettingsService _settingsService = new();
     // Line changes must feel immediate: a 350 ms poll on top of SMTC's one-second timeline
     // granularity made the lyrics visibly late. The timeline is now read at ~8 Hz (the position is
     // interpolated in SmtcMediaSessionService) and the tick runs at render priority so a busy UI
     // thread cannot delay it.
     private readonly DispatcherTimer _timer = new(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(120) };
-    // Topmost is only a one-shot z-order flag: another topmost window that appears later (or the
-    // player itself) ends up above the overlay. Re-asserting it while visible keeps it on top.
+    // Only raise the overlay if a z-order check shows it has been covered.
     private readonly DispatcherTimer _topmostTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private readonly DispatcherTimer _boundsSaveTimer = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(300) };
     private readonly CancellationTokenSource _lifetimeCancellation = new();
@@ -41,6 +41,7 @@ public sealed partial class LyricsWindow : Window
     private CancellationTokenSource? _supplement;
     private TimeSpan _knownDuration;
     private string _album = "";
+    private bool _prefetched;
     private string _trackKey = string.Empty;
     private string _titleKey = string.Empty;
     private string _artistKey = string.Empty;
@@ -74,9 +75,9 @@ public sealed partial class LyricsWindow : Window
     private DateTime _nextRetryUtc = DateTime.MaxValue;
     private DateTime _retryDeadlineUtc = DateTime.MaxValue;
 
-    public LyricsWindow(LyricsService service, OverlaySettings settings, Action? openSettings = null, Action? exitApplication = null)
+    internal LyricsWindow(LyricsService service, OverlaySettings settings, LyricColors colors, Action? openSettings = null, Action? exitApplication = null)
     {
-        _service = service; _settings = settings;
+        _service = service; _settings = settings; _colors = colors;
         Width = Math.Max(180, _settings.LyricsWindowWidth); Height = Math.Max(70, _settings.LyricsWindowHeight);
         MinWidth = 180; MinHeight = 70; Topmost = true; ShowInTaskbar = false; AllowsTransparency = true;
         WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.CanResize; Background = Brushes.Transparent; ShowActivated = false;
@@ -117,7 +118,7 @@ public sealed partial class LyricsWindow : Window
         SizeChanged += (_, _) => SaveBounds();
         LocationChanged += (_, _) => SaveBounds();
         _timer.Tick += async (_, _) => await UpdateAsync();
-        _topmostTimer.Tick += (_, _) => EnsureTopmost(forceRaise: true);
+        _topmostTimer.Tick += (_, _) => EnsureTopmost();
         // The overlay's own context menu is a popup window; raising the overlay while it is open
         // would draw over it, so the topmost keeper pauses for the menu's lifetime.
         ContextMenuOpening += (_, _) => _menuOpen = true;
@@ -130,6 +131,7 @@ public sealed partial class LyricsWindow : Window
     private void BuildContextMenu(Action? openSettings, Action? exitApplication)
     {
         var menu = new ContextMenu();
+        menu.SetResourceReference(StyleProperty, "LyricsContextMenu");
         if (openSettings is not null)
             menu.Items.Add(new MenuItem { Header = "打开设置", Command = new RelayCommand(openSettings) });
         menu.Items.Add(new MenuItem { Header = "重新查找歌词", Command = new RelayCommand(ForceReload) });
@@ -147,6 +149,22 @@ public sealed partial class LyricsWindow : Window
         public event EventHandler? CanExecuteChanged { add { } remove { } }
         public bool CanExecute(object? parameter) => true;
         public void Execute(object? parameter) => _action();
+    }
+
+    internal void RefreshSettings(OverlaySettings settings, bool layoutChanged)
+    {
+        var previous = _settings;
+        _settings = settings;
+        if (previous.LyricsOpacity != settings.LyricsOpacity && Content is Border root)
+            root.Opacity = settings.LyricsOpacity;
+        if (!layoutChanged) return;
+        _renderSignature = default;
+        if (previous.LyricsBackgroundEnabled != _settings.LyricsBackgroundEnabled) ApplyClickThrough();
+        if (previous.LyricsOffsetMilliseconds != _settings.LyricsOffsetMilliseconds) _lastLineIndex = -1;
+        if (previous.LyricsPriority != _settings.LyricsPriority ||
+            previous.LyricsTranslationEnabled != _settings.LyricsTranslationEnabled)
+            ResetLookupState();
+        if (IsLoaded) _ = UpdateAsync();
     }
 
     private async Task UpdateAsync()
@@ -191,6 +209,7 @@ public sealed partial class LyricsWindow : Window
                 _knownDuration = playback.Duration;
                 _artistKey = artist;
                 _trackSeenUtc = DateTime.UtcNow;
+                _prefetched = false;
                 _trackKey = title + "\n" + artist;
                 ResetLookupState();
             }
@@ -203,6 +222,7 @@ public sealed partial class LyricsWindow : Window
                 _artistKey = artist;
                 _supplement?.Cancel();
                 CurrentSource = null;
+                _prefetched = false;
                 _trackKey = title + "\n" + artist;
                 _lookupRunning = false;
                 _generation++;
@@ -303,7 +323,7 @@ public sealed partial class LyricsWindow : Window
 
     private void MaybePrefetchNextAlbumTrack(PlaybackSnapshot playback, string title, string artist)
     {
-        if (_lines.Count == 0 || !playback.IsPlaying
+        if (_prefetched || _lines.Count == 0 || !playback.IsPlaying
             || string.IsNullOrWhiteSpace(title) || string.IsNullOrWhiteSpace(artist)
             || string.IsNullOrWhiteSpace(playback.Album)
             || playback.Duration < TimeSpan.FromSeconds(60)) return;
@@ -311,7 +331,8 @@ public sealed partial class LyricsWindow : Window
         double leadSeconds = Math.Clamp(playback.Duration.TotalSeconds * 0.25, 20, 60);
         if (playback.Duration - playback.Position > TimeSpan.FromSeconds(leadSeconds)) return;
 
-        // The service remembers which tracks it already prefetched, so no local guard is needed.
+        // Skip repeated metadata cleanup and cache locking on subsequent ticks.
+        _prefetched = true;
         _ = _service.PrefetchNextAlbumTrackLyricsAsync(playback, _lifetimeCancellation.Token);
     }
 
@@ -545,28 +566,6 @@ public sealed partial class LyricsWindow : Window
         return !visible.IsEmpty && visible.Width >= 40 && visible.Height >= 40;
     }
 
-    private static bool IsMostlyWordBased(string text)
-    {
-        int wordCharacters = 0;
-        int cjkCharacters = 0;
-        foreach (char c in text)
-        {
-            if (IsCjk(c)) cjkCharacters++;
-            else if (char.IsLetterOrDigit(c)) wordCharacters++;
-        }
-        return wordCharacters > 0 && wordCharacters > cjkCharacters;
-    }
-
-    private static bool IsCjk(char c) =>
-        (c >= '\u3040' && c <= '\u30ff') || (c >= '\u3400' && c <= '\u9fff') || (c >= '\uf900' && c <= '\ufaff')
-        || (c >= '\uff66' && c <= '\uff9d') || (c >= '\uac00' && c <= '\ud7af');
-
-    private static bool IsWordCharacter(char c) =>
-        (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
-        || (c >= '\u00C0' && c <= '\u00D6') || (c >= '\u00D8' && c <= '\u00F6') || (c >= '\u00F8' && c <= '\u024F')
-        || (c >= '\u0370' && c <= '\u03FF') || (c >= '\u0400' && c <= '\u04FF')
-        || c == '&' || c == '\'' || c == '\u2019';
-
     private void DragAnywhere(object sender, MouseButtonEventArgs e)
     {
         if (_settings.LyricsBackgroundEnabled && e.ButtonState == MouseButtonState.Pressed) { DragMove(); e.Handled = true; }
@@ -644,15 +643,12 @@ public sealed partial class LyricsWindow : Window
     /// The shell (Start menu, Alt-Tab, taskbar flyouts) is deliberately above topmost windows
     /// and is left alone, and the overlay's own context menu keeps its place while open.
     /// </summary>
-    private void EnsureTopmost(bool forceRaise = false)
+    private void EnsureTopmost()
     {
         if (!IsVisible || _menuOpen) return;
         IntPtr handle = _hwnd != IntPtr.Zero ? _hwnd : new WindowInteropHelper(this).Handle;
         if (handle == IntPtr.Zero) return;
-        if (!forceRaise && !NeedsTopmostRaise(handle)) return;
-        // Even the periodic forced raise must not cover Start menu / Alt-Tab: the shell is
-        // deliberately above topmost windows.
-        if (forceRaise && IsShellForeground()) return;
+        if (!NeedsTopmostRaise(handle)) return;
         SetWindowPos(handle, HwndTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
     }
 

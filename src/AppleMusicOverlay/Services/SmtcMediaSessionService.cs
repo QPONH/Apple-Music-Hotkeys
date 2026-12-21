@@ -24,11 +24,10 @@ public sealed class SmtcMediaSessionService
     private async Task<GlobalSystemMediaTransportControlsSession?> GetAppleMusicSessionAsync(CancellationToken cancellationToken = default)
     {
         GlobalSystemMediaTransportControlsSessionManager manager = await GetManagerAsync(cancellationToken);
-        var sessions = manager.GetSessions();
         var current = manager.GetCurrentSession();
 
         if (current is not null && IsAppleMusic(current)) return current;
-        return sessions.FirstOrDefault(IsAppleMusic);
+        return manager.GetSessions().FirstOrDefault(IsAppleMusic);
     }
 
     public async Task<PlaybackSnapshot?> GetCurrentPlaybackAsync(CancellationToken cancellationToken = default)
@@ -36,34 +35,37 @@ public sealed class SmtcMediaSessionService
         try
         {
             var session = await GetAppleMusicSessionAsync(cancellationToken);
-            if (session is null) return null;
+            if (session is null) return ClearMetadata();
 
             // Windows keeps a session listed for a moment after the player closes; its status turns
             // "Closed" first and the metadata becomes stale. Reporting it would show the last song
             // of an app that is no longer running.
             var info = session.GetPlaybackInfo();
-            if (info?.PlaybackStatus is GlobalSystemMediaTransportControlsSessionPlaybackStatus.Closed) return null;
+            if (info?.PlaybackStatus is GlobalSystemMediaTransportControlsSessionPlaybackStatus.Closed)
+                return ClearMetadata();
 
-            // TryGetMediaPropertiesAsync crosses into the player process and is by far the most
-            // expensive call on this path — it runs on every overlay tick (~8 Hz) only to read
-            // title/artist/album, which almost never change. It is cached for half a second, which
-            // keeps track-change detection prompt while removing most of the interop traffic.
-            DateTime nowUtc = DateTime.UtcNow;
-            if (_cachedProperties is null
-                || !string.Equals(_cachedPropertiesSessionId, session.SourceAppUserModelId, StringComparison.Ordinal)
-                || nowUtc - _cachedPropertiesUtc > MetadataTtl)
+            // Cache managed strings, not a WinRT object whose getters cross the process boundary.
+            var sessionId = session.SourceAppUserModelId;
+            if (_cachedPropertiesSessionId != sessionId || DateTime.UtcNow - _cachedPropertiesUtc > MetadataTtl)
             {
-                _cachedProperties = await session.TryGetMediaPropertiesAsync().AsTask(cancellationToken);
-                _cachedPropertiesUtc = nowUtc;
-                _cachedPropertiesSessionId = session.SourceAppUserModelId;
+                var properties = await session.TryGetMediaPropertiesAsync().AsTask(cancellationToken);
+                string? title = properties?.Title?.Trim();
+                if (properties is null || string.IsNullOrEmpty(title)) return ClearMetadata();
+                string artist = ResolveArtist(properties).Trim();
+                string album = properties.AlbumTitle?.Trim() ?? "";
+                if (title != _cachedTitle || artist != _cachedArtist || album != _cachedAlbum)
+                {
+                    _cachedTitle = title;
+                    _cachedArtist = artist;
+                    _cachedAlbum = album;
+                    _cachedTrackKey = title + "\n" + artist + "\n" + album;
+                }
+                _cachedPropertiesUtc = DateTime.UtcNow;
+                _cachedPropertiesSessionId = sessionId;
             }
-
-            var properties = _cachedProperties;
-            if (properties is null || string.IsNullOrWhiteSpace(properties.Title)) return null;
 
             var timeline = session.GetTimelineProperties();
             bool playing = info?.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
-            double rate = info?.PlaybackRate is double value && value > 0.05 && value < 4 ? value : 1.0;
             TimeSpan duration = ReadDuration(timeline);
             TimeSpan reportedPosition = timeline?.Position ?? TimeSpan.Zero;
 
@@ -72,29 +74,8 @@ public sealed class SmtcMediaSessionService
             if (duration > TimeSpan.Zero && duration < reportedPosition)
                 duration = TimeSpan.Zero;
 
-            // This runs on every overlay tick (~8 Hz), so the expensive parts (artist resolution and
-            // the title/artist concatenation used as the track key) are only rebuilt when the track
-            // actually changes.
-            string title = properties.Title;
-            string artist = ResolveArtist(properties);
-            string album = (properties.AlbumTitle ?? string.Empty).Trim();
-            if (album != _cachedAlbum || !string.Equals(title, _cachedTitle, StringComparison.Ordinal)
-                || !string.Equals(artist, _cachedArtist, StringComparison.Ordinal))
-            {
-                _cachedTitle = title;
-                _cachedArtist = artist;
-                _cachedTrackKey = title + "\n" + artist + "\n" + album;
-                _cachedAlbum = album;
-            }
-
-            TimeSpan position = AdvancePosition(_cachedTrackKey, reportedPosition, playing, rate, duration);
-            return new PlaybackSnapshot(
-                title.Trim(),
-                artist.Trim(),
-                _cachedAlbum,
-                position,
-                duration,
-                playing);
+            var position = AdvancePosition(_cachedTrackKey, reportedPosition, playing, duration);
+            return new PlaybackSnapshot(_cachedTitle, _cachedArtist, _cachedAlbum, position, duration, playing);
         }
         catch (Exception ex) when (IsSessionGone(ex))
         {
@@ -102,15 +83,18 @@ public sealed class SmtcMediaSessionService
             // The SMTC manager itself also goes stale after these RPC failures; drop it so the
             // next poll creates a fresh one instead of failing until the process restarts.
             _manager = null;
-            // The cached metadata belonged to the session that just died; a fresh one must be read.
-            _cachedProperties = null;
-            _cachedPropertiesSessionId = string.Empty;
-            return null;
+            return ClearMetadata();
         }
     }
 
+    private PlaybackSnapshot? ClearMetadata()
+    {
+        _cachedPropertiesUtc = default;
+        _positionSeeded = false;
+        return null;
+    }
+
     private string _positionTrackKey = string.Empty;
-    private GlobalSystemMediaTransportControlsSessionMediaProperties? _cachedProperties;
     private DateTime _cachedPropertiesUtc;
     private string _cachedPropertiesSessionId = string.Empty;
     private static readonly TimeSpan MetadataTtl = TimeSpan.FromMilliseconds(500);
@@ -143,7 +127,7 @@ public sealed class SmtcMediaSessionService
     /// the sample or its own prediction every poll — that is what made a single song speed up and
     /// slow down.
     /// </summary>
-    private TimeSpan AdvancePosition(string trackKey, TimeSpan reported, bool playing, double rate, TimeSpan duration)
+    private TimeSpan AdvancePosition(string trackKey, TimeSpan reported, bool playing, TimeSpan duration)
     {
         DateTime now = DateTime.UtcNow;
 
@@ -247,8 +231,8 @@ public sealed class SmtcMediaSessionService
     /// </summary>
     private static string ResolveArtist(GlobalSystemMediaTransportControlsSessionMediaProperties properties)
     {
-        if (!string.IsNullOrWhiteSpace(properties.Artist)) return properties.Artist;
-        return properties.AlbumArtist ?? string.Empty;
+        string? artist = properties.Artist;
+        return string.IsNullOrWhiteSpace(artist) ? properties.AlbumArtist ?? "" : artist;
     }
 
     private static bool IsAppleMusic(GlobalSystemMediaTransportControlsSession session)

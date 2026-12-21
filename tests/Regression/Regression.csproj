@@ -12,6 +12,9 @@
     <Using Include="System.IO" /><Using Include="System.Net.Http" />
     <!-- Link production sources with an isolated AppPaths. Never read the user's configuration. -->
     <Compile Include="$(AppSrc)/Models/*.cs" />
+    <Compile Include="$(AppSrc)/Services/LyricStyle.cs" />
+    <Compile Include="$(AppSrc)/Services/RenderRecovery.cs" />
+    <Compile Include="$(AppSrc)/Views/VerticalLyrics.cs" />
     <Compile Include="$(AppSrc)/Services/LyricsService.Matching.cs" />
     <Compile Include="$(AppSrc)/Services/CrashLog.cs;$(AppSrc)/Services/OverlaySettingsService.cs" />
     <Compile Include="$(AppSrc)/Services/HotkeyParser.cs;$(AppSrc)/Services/KeyboardHotkeyBindingManager.cs" />

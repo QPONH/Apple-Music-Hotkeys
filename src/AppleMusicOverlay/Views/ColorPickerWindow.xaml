@@ -1,0 +1,75 @@
+<Window x:Class="AppleMusicOverlay.Views.ColorPickerWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="歌词颜色" Width="388" SizeToContent="Height" WindowStartupLocation="CenterOwner"
+        ShowInTaskbar="False" WindowStyle="None" ResizeMode="NoResize" Background="Transparent" AllowsTransparency="True"
+        Foreground="{StaticResource TextPrimaryBrush}" FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="14" UseLayoutRounding="True"
+        PreviewKeyDown="OnKey" Loaded="OnLoaded">
+    <Border Style="{StaticResource CardStyle}" BorderBrush="#384B63" Padding="22,16,22,20">
+        <StackPanel>
+            <DockPanel Margin="0,0,0,18" Background="Transparent" MouseLeftButtonDown="MoveWindow">
+                <Button DockPanel.Dock="Right" Style="{StaticResource CloseButtonStyle}" Click="Close_Click" ToolTip="关闭色盘 (Esc)"/>
+                <TextBlock x:Name="Heading" FontSize="19" FontWeight="SemiBold" VerticalAlignment="Center"/>
+            </DockPanel>
+            <Grid Height="206" Margin="3,0,3,0">
+                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="16"/><ColumnDefinition Width="24"/></Grid.ColumnDefinitions>
+                <Grid x:Name="Field" Cursor="Cross" ToolTip="向右增加饱和度，向上增加亮度"
+                      MouseLeftButtonDown="PickStart" MouseMove="PickMove" MouseLeftButtonUp="PickEnd" LostMouseCapture="PickCommit">
+                    <Rectangle>
+                        <Rectangle.Fill>
+                            <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                                <GradientStop Color="#FFFFFFFF" Offset="0"/><GradientStop Color="#00FFFFFF" Offset="1"/>
+                            </LinearGradientBrush>
+                        </Rectangle.Fill>
+                    </Rectangle>
+                    <Rectangle>
+                        <Rectangle.Fill>
+                            <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                <GradientStop Color="#00000000" Offset="0"/><GradientStop Color="Black" Offset="1"/>
+                            </LinearGradientBrush>
+                        </Rectangle.Fill>
+                    </Rectangle>
+                    <Canvas IsHitTestVisible="False">
+                        <Grid x:Name="Ring" Width="16" Height="16">
+                            <Ellipse Stroke="#AA000000" StrokeThickness="4"/>
+                            <Ellipse Stroke="White" StrokeThickness="2" Margin="1"/>
+                        </Grid>
+                    </Canvas>
+                </Grid>
+                <Grid x:Name="Hue" Grid.Column="2" Cursor="Cross" ToolTip="色相"
+                      MouseLeftButtonDown="PickStart" MouseMove="PickMove" MouseLeftButtonUp="PickEnd" LostMouseCapture="PickCommit">
+                    <Grid.Background>
+                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                            <GradientStop Color="#FF0000" Offset="0"/><GradientStop Color="#FFFF00" Offset="0.166667"/>
+                            <GradientStop Color="#00FF00" Offset="0.333333"/><GradientStop Color="#00FFFF" Offset="0.5"/>
+                            <GradientStop Color="#0000FF" Offset="0.666667"/><GradientStop Color="#FF00FF" Offset="0.833333"/>
+                            <GradientStop Color="#FF0000" Offset="1"/>
+                        </LinearGradientBrush>
+                    </Grid.Background>
+                    <Canvas IsHitTestVisible="False">
+                        <Border x:Name="HueMark" Canvas.Left="-3" Width="30" Height="9" CornerRadius="3" BorderBrush="White" BorderThickness="2" Background="#44000000"/>
+                    </Canvas>
+                </Grid>
+            </Grid>
+            <Grid Margin="0,19,0,0">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="1.5*"/><ColumnDefinition Width="16"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                <StackPanel>
+                    <TextBlock Text="颜色码" Style="{StaticResource BodyTextStyle}" Margin="0,0,0,6"/>
+                    <DockPanel>
+                        <Border x:Name="Sample" BorderBrush="#60FFFFFF" BorderThickness="1" CornerRadius="9" Width="40" Margin="0,0,8,0"/>
+                        <TextBox x:Name="Hex" FontFamily="Consolas" FontSize="16" CharacterCasing="Upper" Padding="5,0"
+                                 AutomationProperties.Name="颜色码" ToolTip="例如 #FFFFFF" TextChanged="HexChanged" LostFocus="FormatHex"/>
+                    </DockPanel>
+                </StackPanel>
+                <StackPanel Grid.Column="2">
+                    <TextBlock Text="浮窗透明度" Style="{StaticResource BodyTextStyle}" Margin="0,0,0,6"/>
+                    <Grid>
+                        <TextBox x:Name="Percent" Padding="6,0,17,0" FontSize="14" ToolTip="5–100"
+                                 AutomationProperties.Name="浮窗透明度" TextChanged="OpacityChanged" LostFocus="FormatPercent"/>
+                        <TextBlock Text="%" Style="{StaticResource BodyTextStyle}" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="0,0,12,0" IsHitTestVisible="False"/>
+                    </Grid>
+                </StackPanel>
+            </Grid>
+        </StackPanel>
+    </Border>
+</Window>

@@ -9,7 +9,6 @@ namespace AppleMusicOverlay.Services;
 /// </summary>
 public static class LyricStyle
 {
-    public const string DefaultColorHex = "#FFFFFF";
     public const double MinOpacity = 0.05;
     public const double MaxOpacity = 1.0;
 
@@ -48,11 +47,24 @@ public static class LyricStyle
 
     public static string Normalize(string? value) => ToHex(ParseColor(value));
 
-    public static Brush CreateBrush(string? value)
+    // Hue is a fraction of a full turn. Keep the previous hue on the gray axis.
+    internal static (double Hue, double Saturation, double Value) ToHsv(Color color, double lastHue = 0)
     {
-        var brush = new SolidColorBrush(ParseColor(value));
-        brush.Freeze();
-        return brush;
+        double r = color.R, g = color.G, b = color.B;
+        double max = Math.Max(r, Math.Max(g, b)), delta = max - Math.Min(r, Math.Min(g, b));
+        if (delta == 0) return (lastHue, 0, max / 255);
+        double h = max == r ? (g - b) / delta : max == g ? (b - r) / delta + 2 : (r - g) / delta + 4;
+        return ((h < 0 ? h + 6 : h) / 6, delta / max, max / 255);
+    }
+
+    internal static Color FromHsv(double h, double s, double v)
+    {
+        byte Channel(double offset)
+        {
+            double k = (offset + h * 6) % 6;
+            return (byte)Math.Round(255 * v * (1 - s * Math.Clamp(Math.Min(k, 4 - k), 0, 1)));
+        }
+        return Color.FromRgb(Channel(5), Channel(3), Channel(1));
     }
 
     public static double ClampOpacity(double value) =>

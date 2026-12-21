@@ -4,12 +4,28 @@ public sealed record OverlaySettings
 {
     public int SchemaVersion { get; set; } = 7;
     public string LyricsPriority { get; set; } = "";
-    public int LyricsSidePadding { get; set; } = 6;
-    public int LyricsColumnGap { get; set; } = 4;
+    private int _lyricsSidePadding = 6;
+    private int _lyricsColumnGap = 4;
+    public int LyricsSidePadding
+    {
+        get => _lyricsSidePadding;
+        set => _lyricsSidePadding = Math.Clamp(value, -36, 36);
+    }
+    public int LyricsColumnGap
+    {
+        get => _lyricsColumnGap;
+        set => _lyricsColumnGap = Math.Clamp(value, -40, 40);
+    }
     public bool LyricsEnabled { get; set; }
     public double LyricsFontSize { get; set; } = 26;
+    public const double DefaultTranslationSize = 16;
+    public const double MinTranslationSize = 8;
+    public const double MaxTranslationSize = 96;
+    public static double NormalizeTranslationSize(double value) => double.IsFinite(value)
+        ? Math.Clamp(value, MinTranslationSize, MaxTranslationSize) : DefaultTranslationSize;
+
     /// <summary>Base font size used by lyric translations, independently of the source lyric size.</summary>
-    public double LyricsTranslationFontSize { get; set; } = 16;
+    public double LyricsTranslationFontSize { get; set; } = DefaultTranslationSize;
     /// <summary>Overall opacity of the lyrics overlay (0.05 - 1.0).</summary>
     public double LyricsOpacity { get; set; } = 1.0;
     /// <summary>Hex foreground color of the lyric text, e.g. "#FFFFFF".</summary>
@@ -39,15 +55,13 @@ public sealed record OverlaySettings
     public bool CloseToTray { get; set; } = true;
     /// <summary>Set after the one-time hint that points at the notification area has been shown.</summary>
     public bool TrayHintShown { get; set; }
-    /// <summary>
-    /// Forces WPF's software renderer. Hardware rendering on some GPU drivers crashes the process
-    /// without any managed exception (no crash.log entry), so this is the escape hatch for that.
-    /// </summary>
-    public bool SoftwareRendering { get; set; }
+    // Read the pre-14.95 compatibility preference once. New settings omit this field.
+    [System.Text.Json.Serialization.JsonPropertyName("SoftwareRendering")]
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool LegacySoftwareRendering { get; set; }
     public bool HideWindowOnStartup { get; set; }
     public bool StartWithWindows { get; set; }
     public bool StartupPlaybackRecovery { get; set; }
-    public int RecoveryWaitSeconds { get; set; } = 2;
     public bool AllowQueueFallback { get; set; } = true;
     public string KeyboardPrevious { get; set; } = "Ctrl+Shift+Left";
     public string KeyboardNext { get; set; } = "Ctrl+Shift+Right";

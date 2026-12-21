@@ -7,8 +7,8 @@ namespace AppleMusicOverlay.Services;
 
 internal sealed class AppleMusicControls : IDisposable
 {
-    // A null action checks the connection on the same worker without controlling playback.
-    private sealed record Request(AppAction? Action, long Time, TaskCompletionSource<string?> Reply);
+    private readonly record struct Request(AppAction Action, long Time);
+    public event Action<string>? Failed;
     private readonly BlockingCollection<Request> _commands = new(16);
     private readonly CancellationTokenSource _stop = new();
     private Process? _server, _player;
@@ -28,15 +28,9 @@ internal sealed class AppleMusicControls : IDisposable
         _worker.Start();
     }
 
-    internal Task<string?> ExecuteAsync(AppAction action) => Enqueue(action);
-    internal Task<string?> CheckConnectionAsync() => Enqueue(null);
-
-    private Task<string?> Enqueue(AppAction? action)
+    internal void Enqueue(AppAction action)
     {
-        var reply = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        if (_stop.IsCancellationRequested || !_commands.TryAdd(new(action, Environment.TickCount64, reply)))
-            reply.TrySetResult(null);
-        return reply.Task;
+        if (!_stop.IsCancellationRequested) _commands.TryAdd(new(action, Environment.TickCount64));
     }
 
     private void Worker()
@@ -48,22 +42,20 @@ internal sealed class AppleMusicControls : IDisposable
                 try
                 {
                     // Don't replay accumulated input after a stall.
-                    if (Environment.TickCount64 - request.Time > 500) { request.Reply.TrySetResult(null); continue; }
-                    request.Reply.TrySetResult(RunAsync(request, _stop.Token).GetAwaiter().GetResult());
+                    if (Environment.TickCount64 - request.Time > 500) continue;
+                    RunAsync(request, _stop.Token).GetAwaiter().GetResult();
                 }
+                catch (OperationCanceledException) when (_stop.IsCancellationRequested) { break; }
                 catch (Exception ex)
                 {
-                    request.Reply.TrySetException(ex);
                     Close();
+                    CrashLog.Write(ex, $"GlobalHotkey:{request.Action}");
+                    Failed?.Invoke($"快捷键执行失败：{ex.Message}");
                 }
             }
         }
         catch (OperationCanceledException) { }
-        finally
-        {
-            Close();
-            while (_commands.TryTake(out var pending)) pending.Reply.TrySetResult(null);
-        }
+        finally { Close(); }
     }
 
     private void Close()
@@ -77,7 +69,7 @@ internal sealed class AppleMusicControls : IDisposable
     }
 
     private int _volumePid;
-    private async Task<string?> RunAsync(Request request, CancellationToken token)
+    private async Task RunAsync(Request request, CancellationToken token)
     {
         if (_agent == null || _server!.HasExited || _player!.HasExited)
         {
@@ -96,11 +88,9 @@ internal sealed class AppleMusicControls : IDisposable
 
         switch (request.Action)
         {
-            case null:
-                return DescribeQueue(await _agent.ReadAsync(token));
             case AppAction.VolumeDown:
             case AppAction.VolumeUp:
-                if (_volumeDirection == request.Action && request.Time - _lastVolume < 100) return null;
+                if (_volumeDirection == request.Action && request.Time - _lastVolume < 100) return;
                 var saved = ReadSavedVolume();
                 if (saved != _lastSaved || !_volume.HasValue) _volume = _lastSaved = saved;
                 var target = Step(_volume.Value, request.Action == AppAction.VolumeUp);
@@ -108,7 +98,7 @@ internal sealed class AppleMusicControls : IDisposable
                 _volume = target;
                 _lastVolume = request.Time;
                 _volumeDirection = request.Action;
-                return $"Apple Music 音量指令：{target:P0}";
+                break;
             case AppAction.TogglePlayPause:
                 // Audio sessions can remain active briefly after a successful pause.
                 bool playing = _lastToggle != 0 && request.Time - _lastToggle < 1800
@@ -130,17 +120,9 @@ internal sealed class AppleMusicControls : IDisposable
                 _lastToggle = 0;
                 break;
         }
-        return null;
     }
 
     internal static double Step(double value, bool up) => Math.Clamp(value + (up ? .05 : -.05), 0, 1);
-
-    internal static string DescribeQueue(AppleQueueState state) => state switch
-    {
-        { Current: > 0 } => "连接正常，已读到当前曲目。",
-        { Next: > 0 } => "连接正常，只有待播歌曲。自动播放需要勾选首曲选项。",
-        _ => "连接正常，当前没有可播放的歌曲。请先在 Apple Music 中添加待播歌曲。"
-    };
 
     private static double ReadSavedVolume()
     {

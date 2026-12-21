@@ -82,6 +82,7 @@ public sealed partial class LyricsService
     private readonly SmtcMediaSessionService _mediaService;
     private readonly object _cacheGate = new();
     private readonly Dictionary<string, LyricsResult> _lyricsCache = new(StringComparer.Ordinal);
+    internal event Action? CacheKeysChanged;
     private readonly Queue<string> _cacheOrder = new();
     private readonly HashSet<string> _prefetchAttemptedTracks = new(StringComparer.Ordinal);
     private readonly object _writeGate = new();
@@ -437,7 +438,11 @@ public sealed partial class LyricsService
             // the old answer in lyrics-cache.json and it reappears after the next restart.
             bool removed;
             lock (_cacheGate) removed = RemoveCachedTrack(cacheKey);
-            if (removed) SaveCacheToDisk();
+            if (removed)
+            {
+                SaveCacheToDisk();
+                CacheKeysChanged?.Invoke();
+            }
         }
         else
         {
@@ -1966,15 +1971,18 @@ public sealed partial class LyricsService
 
     private void Remember(string key, LyricsResult lyrics)
     {
+        bool added;
         lock (_cacheGate)
         {
             if (lyrics.Source is not null && _rejectedSources.TryGetValue(key, out var excluded)
                 && excluded.Contains(lyrics.Source)) return;
-            if (!_lyricsCache.ContainsKey(key)) _cacheOrder.Enqueue(key);
+            added = !_lyricsCache.ContainsKey(key);
+            if (added) _cacheOrder.Enqueue(key);
             _lyricsCache[key] = lyrics;
             while (_cacheOrder.Count > MaxCacheEntries) _lyricsCache.Remove(_cacheOrder.Dequeue());
         }
         SaveCacheToDisk();
+        if (added) CacheKeysChanged?.Invoke();
     }
 
     #region persistent cache
@@ -2050,7 +2058,7 @@ public sealed partial class LyricsService
         string key = BuildCacheKey(CleanMetadata(title), CleanMetadata(artist));
         string victim = string.IsNullOrWhiteSpace(source) ? "unknown" : source!;
 
-        bool exhausted;
+        bool exhausted, removed;
         lock (_cacheGate)
         {
             if (!_rejectedSources.TryGetValue(key, out HashSet<string>? sources))
@@ -2061,11 +2069,12 @@ public sealed partial class LyricsService
             sources.Add(victim);
             exhausted = sources.Count >= AllProviderNames.Length;
             // Drop the stored answer so the next lookup really asks the remaining sources.
-            RemoveCachedTrack(key);
+            removed = RemoveCachedTrack(key);
         }
 
         SaveBlockedToDisk();
         SaveCacheToDisk();
+        if (removed) CacheKeysChanged?.Invoke();
         CrashLog.WriteNote("LyricsBlocked", $"rejected {victim} for {title} | {artist} | exhausted={exhausted}");
         return exhausted;
     }
@@ -2190,17 +2199,30 @@ public sealed partial class LyricsService
     /// </summary>
     public void ClearCache()
     {
+        bool changed;
         lock (_writeGate)
         {
             lock (_cacheGate)
             {
                 _cacheDirty = false;
                 _translations.Clear();
+                changed = _lyricsCache.Count > 0;
                 _lyricsCache.Clear();
                 _cacheOrder.Clear();
             }
             try { File.Delete(CacheFilePath); }
             catch (Exception ex) { CrashLog.Write(ex, "Lyrics:CacheClear"); }
+        }
+        if (changed) CacheKeysChanged?.Invoke();
+    }
+
+    internal (int Total, int Matched) CacheCounts(IReadOnlySet<string> keys)
+    {
+        lock (_cacheGate)
+        {
+            int matched = keys.Count < _lyricsCache.Count
+                ? keys.Count(_lyricsCache.ContainsKey) : _lyricsCache.Keys.Count(keys.Contains);
+            return (_lyricsCache.Count, matched);
         }
     }
 
@@ -2241,6 +2263,7 @@ public sealed partial class LyricsService
         {
             CrashLog.WriteNote("LyricsCache", $"pruned {removed} entries");
             SaveCacheToDisk();
+            CacheKeysChanged?.Invoke();
         }
         return removed;
     }

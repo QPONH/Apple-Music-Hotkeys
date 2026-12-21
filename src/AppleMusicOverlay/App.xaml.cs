@@ -9,6 +9,7 @@ public partial class App : Application
 {
     private Mutex? _singleInstanceMutex;
     private bool _ownsMutex;
+    private RenderRecovery? _renderRecovery;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -46,18 +47,10 @@ public partial class App : Application
             CrashLog.Write(args.Exception, "TaskScheduler.UnobservedTaskException");
             args.SetObserved();
         };
-        // A GPU driver fault kills the process without any managed exception (no crash.log entry),
-        // so software rendering is offered as an opt-in escape hatch under 设置 → 通用.
         var settings = new OverlaySettingsService().Load();
-        try
-        {
-            if (settings.SoftwareRendering)
-                System.Windows.Media.RenderOptions.ProcessRenderMode = System.Windows.Interop.RenderMode.SoftwareOnly;
-        }
-        catch (Exception ex)
-        {
-            CrashLog.Write(ex, "Startup:RenderMode");
-        }
+        _renderRecovery = new RenderRecovery();
+        _renderRecovery.Begin(settings.LegacySoftwareRendering);
+        settings.LegacySoftwareRendering = false;
 
         base.OnStartup(e);
         SessionEnding += App_SessionEnding;
@@ -70,10 +63,13 @@ public partial class App : Application
             var window = new MainWindow(settings);
             MainWindow = window;
             if (window.PrepareStartup()) window.Show();
+            Dispatcher.InvokeAsync(_renderRecovery.Complete, DispatcherPriority.ContextIdle);
         }
         catch (Exception ex)
         {
             CrashLog.Write(ex, "Startup:MainWindow");
+            _renderRecovery.TryRecover(ex);
+            _renderRecovery.Complete();
             MessageBox.Show("程序启动失败：" + ex.Message, "MusicFloat", MessageBoxButton.OK, MessageBoxImage.Error);
             Shutdown();
         }
@@ -85,8 +81,8 @@ public partial class App : Application
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
-            var options = new OverlaySettingsService().Load() with { RecoveryWaitSeconds = 0 };
-            await new StartupPlaybackRecoveryService().RunAsync(options, manual: true, timeout.Token);
+            var options = new OverlaySettingsService().Load();
+            await new StartupPlaybackRecoveryService().RunAsync(() => options.AllowQueueFallback, manual: true, timeout.Token);
         }
         catch (Exception error)
         {
@@ -98,6 +94,7 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        _renderRecovery?.Complete();
         if (_ownsMutex) _singleInstanceMutex?.ReleaseMutex();
         _singleInstanceMutex?.Dispose();
         base.OnExit(e);
@@ -107,6 +104,7 @@ public partial class App : Application
     {
         CrashLog.Write(e.Exception, "DispatcherUnhandledException");
         e.Handled = true;
+        if (_renderRecovery?.TryRecover(e.Exception) == true) return;
         try
         {
             MessageBox.Show("程序遇到异常，但已记录日志并尝试继续运行。\n日志位置：" + CrashLog.LogPath + "\n\n" + e.Exception.Message,
