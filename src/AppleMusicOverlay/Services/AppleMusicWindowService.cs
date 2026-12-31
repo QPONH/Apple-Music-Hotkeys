@@ -1,10 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.Text;
-<<<<<<< HEAD
 using AppleMusicOverlay.Models;
-=======
->>>>>>> b12747fc4eccc9173fd3dd27a8de2bd6e093f497
 
 namespace AppleMusicOverlay.Services;
 
@@ -23,12 +20,8 @@ public sealed class AppleMusicWindowService
     /// to the top. Scrolling is visible, so the caller should tell the user first.
     /// </summary>
     public async Task<IReadOnlyList<PlaylistTrack>> ReadPlaylistAsync(
-<<<<<<< HEAD
         IProgress<string>? progress = null, CancellationToken token = default,
         int timeoutSeconds = OverlaySettings.DefaultPlaylistTimeout)
-=======
-        IProgress<string>? progress = null, CancellationToken token = default)
->>>>>>> b12747fc4eccc9173fd3dd27a8de2bd6e093f497
     {
         // Overridable so a diagnostic harness can run the scan from a writable folder.
         string directory = Environment.GetEnvironmentVariable("MUSICFLOAT_SCAN_DIR") ?? string.Empty;
@@ -62,7 +55,6 @@ public sealed class AppleMusicWindowService
         {
             using Process? process = Process.Start(startInfo);
             if (process is null) return tracks;
-<<<<<<< HEAD
             void StopScanner()
             {
                 try { if (!process.HasExited) process.Kill(); }
@@ -88,30 +80,16 @@ public sealed class AppleMusicWindowService
                 // A blocked UI Automation call must not leave a scanner running.
                 StopScanner();
             }
-=======
-
-            Task<string> output = process.StandardOutput.ReadToEndAsync(token);
-            Task<string> errors = process.StandardError.ReadToEndAsync(token);
-            await process.WaitForExitAsync(token);
-            string text = await output;
->>>>>>> b12747fc4eccc9173fd3dd27a8de2bd6e093f497
             string errorText = await errors;
             CrashLog.WriteNote("AppleMusic:Scan",
                 $"exit={process.ExitCode} stdout={text.Length} stderr={errorText.Length}");
             if (errorText.Trim().Length > 0) CrashLog.WriteNote("AppleMusic:Script", errorText.Trim());
 
-<<<<<<< HEAD
             if (process.ExitCode != 0) return tracks;
             tracks.AddRange(ParseOutput(text));
             progress?.Report($"已读取 {tracks.Count} 首");
         }
         catch (Exception ex) when (ex is not (OperationCanceledException or TimeoutException))
-=======
-            tracks.AddRange(ParseOutput(text));
-            progress?.Report($"已读取 {tracks.Count} 首");
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
->>>>>>> b12747fc4eccc9173fd3dd27a8de2bd6e093f497
         {
             CrashLog.Write(ex, "AppleMusic:Scan");
         }
@@ -126,7 +104,6 @@ public sealed class AppleMusicWindowService
         return tracks;
     }
 
-<<<<<<< HEAD
     internal static async Task WaitForListAsync(TextReader reader, TimeSpan timeout, CancellationToken token)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -142,8 +119,6 @@ public sealed class AppleMusicWindowService
         }
     }
 
-=======
->>>>>>> b12747fc4eccc9173fd3dd27a8de2bd6e093f497
     /// <summary>Parses the tab-separated rows printed by the scan script (title / artist / album / length).</summary>
     public static List<PlaylistTrack> ParseOutput(string text)
     {
@@ -181,7 +156,6 @@ public sealed class AppleMusicWindowService
         [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
         Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 
-<<<<<<< HEAD
         [Console]::WriteLine('SCANNING')
         $listCondition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ClassNameProperty, 'ListView')
         $children = [System.Windows.Automation.TreeScope]::Children
@@ -212,21 +186,6 @@ public sealed class AppleMusicWindowService
         }
         if (-not $list) { exit 3 }
         [Console]::WriteLine('READY')
-=======
-        $root = [System.Windows.Automation.AutomationElement]::RootElement
-        $windowCondition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, 'Apple Music')
-        $window = $root.FindFirst([System.Windows.Automation.TreeScope]::Children, $windowCondition)
-        if (-not $window) { exit 2 }
-
-        $listCondition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ClassNameProperty, 'ListView')
-        $list = $null
-        for ($attempt = 0; $attempt -lt 12; $attempt++) {
-            $list = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $listCondition)
-            if ($list) { break }
-            Start-Sleep -Milliseconds 300
-        }
-        if (-not $list) { exit 3 }
->>>>>>> b12747fc4eccc9173fd3dd27a8de2bd6e093f497
 
         $scroll = $null
         try { $scroll = $list.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern) } catch { }

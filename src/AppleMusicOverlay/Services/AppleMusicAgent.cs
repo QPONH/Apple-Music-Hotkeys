@@ -7,11 +7,8 @@ using System.Windows.Automation;
 using Microsoft.Win32.SafeHandles;
 using WinRT;
 using Windows.Foundation;
-<<<<<<< HEAD
 using Windows.Media.Control;
 using PlaybackStatus = Windows.Media.Control.GlobalSystemMediaTransportControlsSessionPlaybackStatus;
-=======
->>>>>>> b12747fc4eccc9173fd3dd27a8de2bd6e093f497
 
 namespace AppleMusicOverlay.Services;
 
@@ -102,20 +99,14 @@ internal sealed class AppleMusicAgent : IDisposable
     // The processes and even the top-level window can exist during startup or
     // behind a fatal dialog. Even PlayQueueToggleButton is enabled on the
     // startup shell. Volume and shuffle become enabled after library startup.
-<<<<<<< HEAD
     // UI Automation is synchronous. Keep at most one query in flight if
     // WinUI hangs, and let queue detection and hotkeys stop waiting for it.
     private static readonly SemaphoreSlim WindowProbe = new(1, 1);
     private static async Task<bool> ControlsReadyAsync(Process player, CancellationToken token)
-=======
-    // Called only when connecting, on the playback worker. Never click it.
-    private static bool PlayerReady(Process player)
->>>>>>> b12747fc4eccc9173fd3dd27a8de2bd6e093f497
     {
         player.Refresh();
         nint window = player.MainWindowHandle;
         if (window == 0 || player.HasExited) return false;
-<<<<<<< HEAD
         int pid = player.Id;
         if (!WindowProbe.Wait(0, token)) return false;
         var probe = Task.Run(() =>
@@ -133,12 +124,6 @@ internal sealed class AppleMusicAgent : IDisposable
         {
             var root = AutomationElement.FromHandle(window);
             if (root.Current.ProcessId != pid) return false;
-=======
-        try
-        {
-            var root = AutomationElement.FromHandle(window);
-            if (root.Current.ProcessId != player.Id) return false;
->>>>>>> b12747fc4eccc9173fd3dd27a8de2bd6e093f497
             var id = AutomationElement.AutomationIdProperty;
             return root.FindFirst(TreeScope.Descendants, new AndCondition(
                 new OrCondition(new PropertyCondition(id, "VolumeButton"),
@@ -146,18 +131,13 @@ internal sealed class AppleMusicAgent : IDisposable
                     new PropertyCondition(id, "TransportControl_PlayPauseStop")),
                 new PropertyCondition(AutomationElement.IsEnabledProperty, true))) != null;
         }
-<<<<<<< HEAD
         catch (Exception ex) when (ex is ElementNotAvailableException or COMException or ArgumentException
             or InvalidOperationException or UnauthorizedAccessException)
-=======
-        catch (Exception ex) when (ex is ElementNotAvailableException or COMException or ArgumentException)
->>>>>>> b12747fc4eccc9173fd3dd27a8de2bd6e093f497
         {
             return false;
         }
     }
 
-<<<<<<< HEAD
     // WinUI may expose only the three title bar buttons to UI Automation.
     // Never accept a browser or the system's default session as evidence.
     internal static bool IsPlayerSource(string? source) =>
@@ -229,16 +209,6 @@ internal sealed class AppleMusicAgent : IDisposable
 
     private AppleMusicAgent(Process player, Process agent, CancellationToken token)
     {
-=======
-    internal AppleMusicAgent(Process player, Process agent, CancellationToken token)
-    {
-        token.ThrowIfCancellationRequested();
-        if (player.ProcessName != "AppleMusic" || !IsInstalledProcess(player) || !PlayerReady(player))
-            throw new InvalidOperationException("Apple Music 尚未就绪，请等待主界面的播放控件可用。");
-        token.ThrowIfCancellationRequested();
-        if (!IsInstalledProcess(agent) || agent.ProcessName != "AMPLibraryAgent")
-            throw new InvalidOperationException("未找到 Apple Music 资料库服务。");
->>>>>>> b12747fc4eccc9173fd3dd27a8de2bd6e093f497
         string? folder = Path.GetDirectoryName(agent.MainModule?.FileName);
         if (string.IsNullOrEmpty(folder)) throw new InvalidOperationException("Apple Music 资料库服务正在启动。");
         EnsureProxy(Path.Combine(folder, ProxyFile));

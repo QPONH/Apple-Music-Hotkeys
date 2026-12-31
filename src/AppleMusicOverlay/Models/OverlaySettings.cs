@@ -63,7 +63,6 @@ public sealed record OverlaySettings
     public bool StartWithWindows { get; set; }
     public bool StartupPlaybackRecovery { get; set; }
     public bool AllowQueueFallback { get; set; } = true;
-<<<<<<< HEAD
     public const int DefaultQueueTimeout = 30;
     public const int DefaultPlaylistTimeout = 4;
     public const int MaxTimeout = 600;
@@ -79,8 +78,6 @@ public sealed record OverlaySettings
         get => _playlistTimeout;
         set => _playlistTimeout = Math.Clamp(value, 1, MaxTimeout);
     }
-=======
->>>>>>> b12747fc4eccc9173fd3dd27a8de2bd6e093f497
     public string KeyboardPrevious { get; set; } = "Ctrl+Shift+Left";
     public string KeyboardNext { get; set; } = "Ctrl+Shift+Right";
     public string KeyboardToggle { get; set; } = "Ctrl+Shift+Space";

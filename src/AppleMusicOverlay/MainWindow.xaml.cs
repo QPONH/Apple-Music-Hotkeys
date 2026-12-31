@@ -28,10 +28,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private readonly AppleMusicControls _controls = new();
     private readonly StartupPlaybackRecoveryService _startupPlaybackRecoveryService;
     private CancellationTokenSource? _recoveryCancellation;
-<<<<<<< HEAD
     private CancellationTokenSource? _playlistScanCancellation;
-=======
->>>>>>> b12747fc4eccc9173fd3dd27a8de2bd6e093f497
     private readonly TrayIconService _trayIconService;
     private Views.LyricsWindow? _lyricsWindow;
     private Views.ShortcutButton? _capturingBox;
@@ -88,14 +85,11 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         {
             if (!_isExiting) Dispatcher.BeginInvoke(new Action(() => StatusText = message));
         };
-<<<<<<< HEAD
         _controls.Recovered += () => Dispatcher.BeginInvoke(new Action(() =>
         {
             if (!_isExiting && StatusText.StartsWith("快捷键执行失败：", StringComparison.Ordinal))
                 StatusText = "快捷键已恢复。";
         }));
-=======
->>>>>>> b12747fc4eccc9173fd3dd27a8de2bd6e093f497
         _trayIconService = new TrayIconService(this, ShowSettings, () => RequestApplicationExit());
         Loaded += MainWindow_Loaded;
         IsVisibleChanged += (_, _) => RefreshPlaylistCacheInfo();
@@ -421,11 +415,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         StartWithWindowsCheckBox.IsChecked = _input.StartWithWindows;
         StartupPlaybackRecoveryCheckBox.IsChecked = _input.StartupPlaybackRecovery;
         AllowQueueFallbackCheckBox.IsChecked = _input.AllowQueueFallback;
-<<<<<<< HEAD
         QueueTimeoutBox.Text = _input.QueueTimeoutSeconds.ToString();
         PlaylistTimeoutBox.Text = _input.PlaylistTimeoutSeconds.ToString();
-=======
->>>>>>> b12747fc4eccc9173fd3dd27a8de2bd6e093f497
         LyricsEnabledCheckBox.IsChecked = _input.LyricsEnabled;
         LyricsBackgroundCheckBox.IsChecked = _input.LyricsBackgroundEnabled;
         RefreshOrder(string.IsNullOrEmpty(_input.LyricsPriority) ? 0 : 1);
@@ -698,11 +689,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                 buildTime = System.IO.File.GetLastWriteTime(path).ToString("yyyy-MM-dd HH:mm");
         }
         catch { }
-<<<<<<< HEAD
         VersionText.Text = $"v{typeof(MainWindow).Assembly.GetName().Version?.ToString(3)} · 构建 {buildTime} · {Environment.OSVersion.Version}";
-=======
-        VersionText.Text = $"v{typeof(MainWindow).Assembly.GetName().Version?.ToString(2)} · 构建 {buildTime} · {Environment.OSVersion.Version}";
->>>>>>> b12747fc4eccc9173fd3dd27a8de2bd6e093f497
     }
 
     /// <summary>
@@ -918,24 +905,17 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private async void PlaylistMusicScan_Click(object sender, RoutedEventArgs e)
     {
-<<<<<<< HEAD
         using var cancellation = new CancellationTokenSource();
         _playlistScanCancellation = cancellation;
-=======
->>>>>>> b12747fc4eccc9173fd3dd27a8de2bd6e093f497
         SetPlaylistBusy(true);
         PlaylistStatusText.Text = "正在读取 Apple Music 当前播放列表（列表会自动滚动，读完回到顶部）……";
         var progress = new Progress<string>(text => PlaylistStatusText.Text = text);
         try
         {
             var scanner = new AppleMusicWindowService();
-<<<<<<< HEAD
             IReadOnlyList<PlaylistTrack> tracks = await scanner.ReadPlaylistAsync(progress,
                 cancellation.Token, _settings.PlaylistTimeoutSeconds);
             cancellation.Token.ThrowIfCancellationRequested();
-=======
-            IReadOnlyList<PlaylistTrack> tracks = await scanner.ReadPlaylistAsync(progress, CancellationToken.None);
->>>>>>> b12747fc4eccc9173fd3dd27a8de2bd6e093f497
             if (tracks.Count == 0)
             {
                 PlaylistStatusText.Text = "没有读到歌曲列表。请先在 Apple Music 里打开「播放列表」并停留在歌单页，然后重试。";
@@ -947,14 +927,11 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                     + (tracks.Count > 5 ? " …" : string.Empty);
             }
         }
-<<<<<<< HEAD
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
         catch (TimeoutException ex)
         {
             PlaylistStatusText.Text = ex.Message;
         }
-=======
->>>>>>> b12747fc4eccc9173fd3dd27a8de2bd6e093f497
         catch (Exception ex)
         {
             CrashLog.Write(ex, "Playlist:MusicScan");
@@ -962,12 +939,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         }
         finally
         {
-<<<<<<< HEAD
             _playlistScanCancellation = null;
             if (!_isExiting) SetPlaylistBusy(false);
-=======
-            SetPlaylistBusy(false);
->>>>>>> b12747fc4eccc9173fd3dd27a8de2bd6e093f497
         }
     }
 
@@ -1227,12 +1200,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             StatusText = "正在等待 Apple Music 加载播放队列……";
         try
         {
-<<<<<<< HEAD
             var result = await _startupPlaybackRecoveryService.RunAsync(() => _settings.AllowQueueFallback, manual,
                 cancellation.Token, _settings.QueueTimeoutSeconds);
-=======
-            var result = await _startupPlaybackRecoveryService.RunAsync(() => _settings.AllowQueueFallback, manual, cancellation.Token);
->>>>>>> b12747fc4eccc9173fd3dd27a8de2bd6e093f497
             StatusText = result switch
             {
                 StartupResult.Resumed => "已在后台继续播放 Apple Music。",
@@ -1387,10 +1356,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         if (_isExiting) return;
         _isExiting = true;
         _recoveryCancellation?.Cancel();
-<<<<<<< HEAD
         _playlistScanCancellation?.Cancel();
-=======
->>>>>>> b12747fc4eccc9173fd3dd27a8de2bd6e093f497
         _hotkeyService.Dispose();
         _controls.Dispose();
         _lyricsWindow?.Close();

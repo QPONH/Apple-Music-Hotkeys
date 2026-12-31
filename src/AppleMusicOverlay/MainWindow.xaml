@@ -8,7 +8,6 @@
         <shell:WindowChrome CaptionHeight="0" ResizeBorderThickness="7" GlassFrameThickness="0" CornerRadius="16" UseAeroCaptionButtons="False" />
     </shell:WindowChrome.WindowChrome>
     <Window.Resources>
-<<<<<<< HEAD
         <Style x:Key="TimeoutInput" TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
             <Setter Property="Width" Value="62"/>
             <Setter Property="Height" Value="32"/>
@@ -43,34 +42,6 @@
             <Setter Property="SelectedValuePath" Value="Tag"/>
             <EventSetter Event="SelectionChanged" Handler="LyricsSettings_Changed"/>
         </Style>
-=======
-        <!-- Settings shared by the original and translated lyrics. -->
-        <Style x:Key="LyricsLabel" TargetType="TextBlock" BasedOn="{StaticResource BodyTextStyle}">
-            <Setter Property="Margin" Value="0,0,0,6"/>
-        </Style>
-        <Style x:Key="LyricsUnit" TargetType="TextBlock" BasedOn="{StaticResource BodyTextStyle}">
-            <Setter Property="HorizontalAlignment" Value="Right"/>
-            <Setter Property="VerticalAlignment" Value="Center"/>
-            <Setter Property="Margin" Value="0,0,12,0"/>
-            <Setter Property="IsHitTestVisible" Value="False"/>
-        </Style>
-        <Style x:Key="LyricsValue" TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
-            <Setter Property="Padding" Value="6,0,20,0"/>
-            <Setter Property="FontSize" Value="14"/>
-            <EventSetter Event="TextChanged" Handler="LyricsNumberBox_TextChanged"/>
-            <EventSetter Event="LostFocus" Handler="LyricsNumberBox_LostFocus"/>
-            <Style.Triggers>
-                <Trigger Property="IsEnabled" Value="False">
-                    <Setter Property="Foreground" Value="{StaticResource TextMutedBrush}"/>
-                </Trigger>
-            </Style.Triggers>
-        </Style>
-        <Style x:Key="LyricsMenu" TargetType="ComboBox" BasedOn="{StaticResource {x:Type ComboBox}}">
-            <Setter Property="Height" Value="38"/>
-            <Setter Property="SelectedValuePath" Value="Tag"/>
-            <EventSetter Event="SelectionChanged" Handler="LyricsSettings_Changed"/>
-        </Style>
->>>>>>> b12747fc4eccc9173fd3dd27a8de2bd6e093f497
         <Style x:Key="LyricsSegments" TargetType="ListBox">
             <Setter Property="Height" Value="38"/>
             <Setter Property="SelectedValuePath" Value="Tag"/>
@@ -492,7 +463,6 @@
                                         <TextBlock Text="启用时及每次启动时，队列就绪后自动续播。正在播放时会跳过。" Style="{StaticResource BodyTextStyle}" Margin="0,1,0,4"/>
                                         <CheckBox x:Name="AllowQueueFallbackCheckBox" Tag="AllowQueueFallback" Content="没有当前曲目时，播放待播清单第一首"
                                                   Checked="BooleanSetting_Changed" Unchecked="BooleanSetting_Changed"/>
-<<<<<<< HEAD
                                         <DockPanel Margin="0,9,0,0">
                                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" ToolTip="自动播放和手动检查等待待播清单的时间。输入 1–600 秒，默认 30 秒。">
                                                 <TextBlock Text="待播清单识别超时" Style="{StaticResource BodyTextStyle}" VerticalAlignment="Center"/>
@@ -500,11 +470,6 @@
                                                 <TextBlock Text="秒" Style="{StaticResource BodyTextStyle}" VerticalAlignment="Center"/>
                                             </StackPanel>
                                             <Button x:Name="CheckPlaybackButton" Content="检查并尝试播放" HorizontalAlignment="Left" Click="TestStartupPlaybackRecovery_Click" Style="{StaticResource PrimaryButtonStyle}"/>
-=======
-                                        <DockPanel Margin="0,7,0,0">
-                                            <Button x:Name="CheckPlaybackButton" Content="检查（运行一次）" Click="TestStartupPlaybackRecovery_Click" Style="{StaticResource PrimaryButtonStyle}"/>
-                                            <TextBlock Text="检查会尝试播放音乐。" Style="{StaticResource CaptionTextStyle}" VerticalAlignment="Center" Margin="12,0,0,0"/>
->>>>>>> b12747fc4eccc9173fd3dd27a8de2bd6e093f497
                                         </DockPanel>
                                     </StackPanel>
                                 </Border>
@@ -771,7 +736,6 @@
                                 </Border>
                                 <Border Style="{StaticResource CardStyle}" Margin="0,12,0,0">
                                     <StackPanel>
-<<<<<<< HEAD
                                         <DockPanel>
                                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" ToolTip="从 Apple Music 读取时，等待播放列表出现的时间。输入 1–600 秒，默认 4 秒。识别后滚动读取不计时。">
                                                 <TextBlock Text="播放列表识别超时" Style="{StaticResource BodyTextStyle}" VerticalAlignment="Center"/>
@@ -780,9 +744,6 @@
                                             </StackPanel>
                                             <TextBlock Text="歌单歌词离线缓存" VerticalAlignment="Center" Style="{StaticResource SectionTitleStyle}"/>
                                         </DockPanel>
-=======
-                                        <TextBlock Text="歌单歌词离线缓存" Style="{StaticResource SectionTitleStyle}"/>
->>>>>>> b12747fc4eccc9173fd3dd27a8de2bd6e093f497
                                         <TextBlock Text="粘贴歌单或专辑链接，或每行输入一首「歌名 - 艺人」。" Margin="0,5,0,10" Style="{StaticResource BodyTextStyle}"/>
                                         <TextBox x:Name="PlaylistInputBox" Style="{StaticResource PlaylistInputStyle}" MinLines="2" MaxLines="10"
                                                  Padding="7,4" AcceptsReturn="True" TextWrapping="Wrap"

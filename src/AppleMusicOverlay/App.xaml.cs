@@ -80,17 +80,11 @@ public partial class App : Application
         int exit = 0;
         try
         {
-<<<<<<< HEAD
             var options = new OverlaySettingsService().Load();
             // Allow time for service startup and playback confirmation outside queue detection.
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(options.QueueTimeoutSeconds + 20));
             await new StartupPlaybackRecoveryService().RunAsync(() => options.AllowQueueFallback, manual: true,
                 timeout.Token, options.QueueTimeoutSeconds);
-=======
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
-            var options = new OverlaySettingsService().Load();
-            await new StartupPlaybackRecoveryService().RunAsync(() => options.AllowQueueFallback, manual: true, timeout.Token);
->>>>>>> b12747fc4eccc9173fd3dd27a8de2bd6e093f497
         }
         catch (Exception error)
         {

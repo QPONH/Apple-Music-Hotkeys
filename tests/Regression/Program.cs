@@ -4,10 +4,7 @@ using System.Windows.Media;
 using AppleMusicOverlay.Models;
 using AppleMusicOverlay.Services;
 using AppleMusicOverlay.Views;
-<<<<<<< HEAD
 using PlaybackStatus = Windows.Media.Control.GlobalSystemMediaTransportControlsSessionPlaybackStatus;
-=======
->>>>>>> b12747fc4eccc9173fd3dd27a8de2bd6e093f497
 
 int passed = 0;
 void Check(bool condition, string label)
@@ -114,7 +111,6 @@ try
     var storage = new OverlaySettingsService();
     File.WriteAllText(AppPaths.SettingsFilePath, """{"RecoveryWaitSeconds":17,"RecoverySongMethod":"Keyboard","OldKey":true}""");
     var settings = storage.Load();
-<<<<<<< HEAD
     Check(settings.QueueTimeoutSeconds == 30 && settings.PlaylistTimeoutSeconds == 4, "legacy timeout defaults");
     storage.Save(settings with { QueueTimeoutSeconds = 85, PlaylistTimeoutSeconds = 19 });
     Check(storage.Load() is { QueueTimeoutSeconds: 85, PlaylistTimeoutSeconds: 19 }, "independent timeout settings round trip");
@@ -138,8 +134,6 @@ try
         Check(false, "cancel scan");
     }
     catch (OperationCanceledException) { Check(true, "user cancellation is not a scan timeout"); }
-=======
->>>>>>> b12747fc4eccc9173fd3dd27a8de2bd6e093f497
     Check(settings.AllowQueueFallback && !JsonSerializer.Serialize(settings).Contains("RecoveryWaitSeconds"), "ignore obsolete delay");
     Check(settings.LyricsTranslationFontSize == 16, "old settings default translation size");
     Check(OverlaySettings.NormalizeTranslationSize(7) == 8 && OverlaySettings.NormalizeTranslationSize(99) == 96,
@@ -176,15 +170,9 @@ try
     catch (InvalidDataException) { Check(true, "unknown queue schema rejected"); }
     using (var self = System.Diagnostics.Process.GetCurrentProcess())
     {
-<<<<<<< HEAD
         try { using var blocked = await AppleMusicAgent.ConnectAsync(self, self, default); Check(false, "connected before player"); }
         catch (InvalidOperationException e) { Check(e.Message.Contains("播放控件"), "unready player blocked before COM"); }
         try { using var cancelled = await AppleMusicAgent.ConnectAsync(self, self, new CancellationToken(true)); Check(false, "connected after cancel"); }
-=======
-        try { using var blocked = new AppleMusicAgent(self, self, default); Check(false, "connected before player"); }
-        catch (InvalidOperationException e) { Check(e.Message.Contains("播放控件"), "unready player blocked before COM"); }
-        try { using var cancelled = new AppleMusicAgent(self, self, new CancellationToken(true)); Check(false, "connected after cancel"); }
->>>>>>> b12747fc4eccc9173fd3dd27a8de2bd6e093f497
         catch (OperationCanceledException) { Check(true, "cancellation before library registration"); }
     }
     try { _ = new AppleQueueData(sample[..30]); Check(false,"truncated data"); }
@@ -192,7 +180,6 @@ try
     try { _ = new AppleQueueData(Convert.FromBase64String("YnBsaXN0MDDRAQJTZXJyESNPCAsPAAAAAAAAAQEAAAAAAAAAAwAAAAAAAAAAAAAAAAAAABI=")); }
     catch (InvalidOperationException e) { Check(e.Message.Contains("9039"),"agent error"); }
 
-<<<<<<< HEAD
     Check(AppleMusicAgent.IsPlayerSource("AppleMusic.exe") &&
         AppleMusicAgent.IsPlayerSource("AppleInc.AppleMusicWin_nzyj5cx40ttqa!App") &&
         !AppleMusicAgent.IsPlayerSource("Browser.AppleMusic.exe") && !AppleMusicAgent.IsPlayerSource(null),
@@ -217,12 +204,6 @@ try
     async Task<string> Recover(AppleQueueState[] states, bool allow = true, bool active = false,
         bool output = true, CancellationToken token = default, int unavailable = 0, bool failPlay = false,
         int seconds = OverlaySettings.DefaultQueueTimeout)
-=======
-    int calls = 0, polls = 0;
-    ulong target = 0;
-    async Task<string> Recover(AppleQueueState[] states, bool allow = true, bool active = false,
-        bool output = true, CancellationToken token = default, int unavailable = 0, bool failPlay = false)
->>>>>>> b12747fc4eccc9173fd3dd27a8de2bd6e093f497
     {
         calls = polls = 0;
         target = 0;
@@ -234,11 +215,7 @@ try
                     Task.FromResult(states[Math.Min(read++, states.Length - 1)]),
                 (item, _) => { calls++; target = item; if (failPlay) throw new InvalidOperationException(); return Task.CompletedTask; },
                 () => active || (output && calls > 0),
-<<<<<<< HEAD
                 (ms, ct) => { if (calls == 0) polls++; return Task.Delay(0, ct); }, token, seconds)).ToString();
-=======
-                (ms, ct) => { if (calls == 0) polls++; return Task.Delay(0, ct); }, token)).ToString();
->>>>>>> b12747fc4eccc9173fd3dd27a8de2bd6e093f497
         }
         catch (InvalidOperationException) { return "blocked"; }
         catch (TimeoutException) { return "timeout"; }
@@ -249,23 +226,15 @@ try
     Check(await Recover([ready]) == "Resumed" && calls == 1 && target == 0 && polls == 0, "resume immediately without skipping");
     Check(await Recover([ready], unavailable:3) == "Resumed" && calls == 1 && polls == 3, "library startup retries");
     Check(await Recover([default, cold], unavailable:4) == "QueueStarted" && calls == 1 && polls == 5, "wait for UI then empty then populated queue");
-<<<<<<< HEAD
     Check(await Recover([ready], unavailable:100) == "timeout" && calls == 0 && polls == 60, "never issue play while startup remains blocked");
     Check(await Recover([ready], unavailable:5, seconds:1) == "timeout" && calls == 0 && polls == 2, "short queue timeout");
     Check(await Recover([ready], unavailable:65, seconds:40) == "Resumed" && calls == 1 && polls == 65, "queue timeout can exceed 30 seconds");
-=======
-    Check(await Recover([ready], unavailable:100) == "blocked" && calls == 0 && polls == 60, "never issue play while startup remains blocked");
->>>>>>> b12747fc4eccc9173fd3dd27a8de2bd6e093f497
     Check(await Recover([..new AppleQueueState[16], cold]) == "QueueStarted" && polls == 16 && calls == 1, "slow queue loading");
     Check(await Recover([ready], failPlay:true) == "blocked" && calls == 1, "never retry failed play");
     Check(await Recover([default, ready], false) == "Resumed" && calls == 1 && target == 0, "resume only as soon as current loads");
     Check(await Recover([default, cold]) == "QueueStarted" && calls == 1 && target == 90, "cold start with delayed queue");
     Check(await Recover([cold], false) == "blocked" && calls == 0, "resume only");
-<<<<<<< HEAD
     Check(await Recover([default]) == "timeout" && calls == 0, "empty queue");
-=======
-    Check(await Recover([default]) == "blocked" && calls == 0, "empty queue");
->>>>>>> b12747fc4eccc9173fd3dd27a8de2bd6e093f497
     Check(await Recover([cold], output:false) == "timeout" && calls == 1, "no repeat when output missing");
     Check(await Recover([ready], token:new CancellationToken(true)) == "cancelled" && calls == 0, "cancel");
     var duplicate = KeyboardHotkeyBindingManager.Apply(draft, AppAction.NextTrack, "Shift+Control+Left");
@@ -399,15 +368,12 @@ finally
 
 namespace AppleMusicOverlay.Services
 {
-<<<<<<< HEAD
     internal sealed class PendingReader : TextReader
     {
         public override ValueTask<string?> ReadLineAsync(CancellationToken cancellationToken) =>
             new(new TaskCompletionSource<string?>().Task);
     }
 
-=======
->>>>>>> b12747fc4eccc9173fd3dd27a8de2bd6e093f497
     // Test-only client. No network requests or access to the real settings directory.
     public sealed partial class LyricsService
     {
