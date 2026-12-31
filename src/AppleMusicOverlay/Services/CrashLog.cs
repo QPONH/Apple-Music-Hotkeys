@@ -23,6 +23,7 @@ public static class CrashLog
     }
 
     /// <summary>One line per track lookup, so a "no lyrics" report can be diagnosed from the log.</summary>
+    [System.Diagnostics.Conditional("DEBUG")]
     public static void WriteNote(string source, string message)
     {
         try

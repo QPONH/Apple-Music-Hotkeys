@@ -1,11 +1,10 @@
-﻿using System.ComponentModel;
+using System.ComponentModel;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
-using System.Windows.Interop;
 using System.Windows.Media;
 using AppleMusicOverlay.Models;
 using AppleMusicOverlay.Services;
@@ -13,25 +12,33 @@ using Forms = System.Windows.Forms;
 
 namespace AppleMusicOverlay;
 
-public partial class MainWindow : Window, IHotkeySnapshotRegistrar, INotifyPropertyChanged
+public partial class MainWindow : Window, INotifyPropertyChanged
 {
     private readonly OverlaySettingsService _settingsService = new();
-    private readonly OverlaySettings _settings;
-    private OverlaySettings _draftSettings;
-    private string _appliedSnapshot = string.Empty;
-    private bool _discardingChanges;
+    private OverlaySettings _settings;
+    private OverlaySettings _input;
+    private readonly Views.LyricColors _colors = new();
+    private Views.LyricColor? _sampling;
     private readonly GlobalHotkeyService _hotkeyService;
     private readonly SmtcMediaSessionService _mediaService = new();
-    private readonly LyricsService _lyricsService;
-    private readonly AppleMusicVolumeService _volumeService = new();
+    private readonly Lazy<LyricsService> _lyrics;
+    private readonly Lazy<PlaylistCacheService> _playlist;
+    private LyricsService _lyricsService => _lyrics.Value;
+    private PlaylistCacheService _playlistCache => _playlist.Value;
+    private readonly AppleMusicControls _controls = new();
     private readonly StartupPlaybackRecoveryService _startupPlaybackRecoveryService;
-    private CancellationTokenSource? _startupRecoveryCancellation;
+    private CancellationTokenSource? _recoveryCancellation;
+<<<<<<< HEAD
+    private CancellationTokenSource? _playlistScanCancellation;
+=======
+>>>>>>> b12747fc4eccc9173fd3dd27a8de2bd6e093f497
     private readonly TrayIconService _trayIconService;
     private Views.LyricsWindow? _lyricsWindow;
-    private TextBox? _capturingBox;
+    private Views.ShortcutButton? _capturingBox;
     private bool _isExiting;
     private bool _isLoadingSettings;
     private bool _startupInitialized;
+    private string _startupRegistrationWarning = string.Empty;
     private string _hotkeyRegistrationWarning = string.Empty;
     private string _statusText = "快捷键已加载。";
 
@@ -42,22 +49,31 @@ public partial class MainWindow : Window, IHotkeySnapshotRegistrar, INotifyPrope
         private set { _statusText = value; OnPropertyChanged(); }
     }
 
-    public MainWindow()
+    public MainWindow(OverlaySettings? settings = null)
     {
-        _settings = _settingsService.Load();
+        _settings = settings ?? _settingsService.Load();
         NormalizeSettings(_settings);
-        _draftSettings = CloneSettings(_settings);
-        _lyricsService = new LyricsService(_mediaService);
-        _startupPlaybackRecoveryService = new StartupPlaybackRecoveryService(_mediaService);
-        // XAML default values (Text="0", IsChecked="True", ...) raise the change handlers while
-        // InitializeComponent runs, so the loading flag has to be set before it. Without this
-        // the staged settings silently drift away from the loaded ones and the window reports
-        // "未应用的更改" even though nothing was touched.
+        _input = _settings with { };
+        _lyrics = new(() =>
+        {
+            var service = new LyricsService(_mediaService);
+            service.CacheKeysChanged += CacheKeysChanged;
+            return service;
+        });
+        _playlist = new(() =>
+        {
+            var cache = new PlaylistCacheService(_lyricsService);
+            cache.LoadLastScanned();
+            return cache;
+        });
+        _startupPlaybackRecoveryService = new StartupPlaybackRecoveryService();
+        // Initial XAML values raise events before the controls have loaded.
         _isLoadingSettings = true;
         try
         {
             DataContext = this;
             InitializeComponent();
+            ColorChoices.ItemsSource = new[] { _colors.Current, _colors.Next, _colors.Translation };
             AttachComboBoxPlacementHandlers(this);
             LoadSettingsToUi();
             UpdateVersionText();
@@ -66,27 +82,54 @@ public partial class MainWindow : Window, IHotkeySnapshotRegistrar, INotifyPrope
         {
             _isLoadingSettings = false;
         }
-        // Snapshot after the UI has been populated so any value normalised by the UI counts as
-        // already applied.
-        _appliedSnapshot = SerializeSettings(_draftSettings);
         _hotkeyService = new GlobalHotkeyService(this);
         _hotkeyService.ActionRequested += HotkeyService_ActionRequested;
+        _controls.Failed += message =>
+        {
+            if (!_isExiting) Dispatcher.BeginInvoke(new Action(() => StatusText = message));
+        };
+<<<<<<< HEAD
+        _controls.Recovered += () => Dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (!_isExiting && StatusText.StartsWith("快捷键执行失败：", StringComparison.Ordinal))
+                StatusText = "快捷键已恢复。";
+        }));
+=======
+>>>>>>> b12747fc4eccc9173fd3dd27a8de2bd6e093f497
         _trayIconService = new TrayIconService(this, ShowSettings, () => RequestApplicationExit());
         Loaded += MainWindow_Loaded;
+        IsVisibleChanged += (_, _) => RefreshPlaylistCacheInfo();
+        StateChanged += (_, _) => { UpdateMaximizeButtonGlyph(); RefreshPlaylistCacheInfo(); };
         UpdateMaximizeButtonGlyph();
     }
 
     /// <summary>Remove the text caret/selection when the user clicks an unused part of the settings window.</summary>
     private void MainWindow_PreviewMouseDown(object sender, MouseButtonEventArgs e)
     {
-        if (Keyboard.FocusedElement is not TextBoxBase) return;
+        if (_sampling is { } target)
+        {
+            e.Handled = true;
+            ReleaseMouseCapture();
+            if (e.ChangedButton != MouseButton.Left) return;
+            if (ScreenColor.Read() is not Color color)
+            {
+                StatusText = "无法读取该像素，请重新取色。";
+                return;
+            }
+            target.Brush.Color = color;
+            target.Store(_input);
+            StatusText = $"{target.Label}已取色。";
+            CommitSettings();
+            return;
+        }
+        if (Keyboard.FocusedElement is not (TextBoxBase or Views.ShortcutButton)) return;
 
         DependencyObject? node = e.OriginalSource as DependencyObject;
         while (node is not null && node != this)
         {
             // Keep normal interaction with inputs and clickable controls unchanged. A click on
             // the blank card/page background should dismiss keyboard focus from the TextBox.
-            if (node is TextBoxBase or ComboBox or ButtonBase or Slider or ScrollBar)
+            if (node is TextBoxBase or ComboBox or ButtonBase or ScrollBar)
                 return;
             node = GetParentForFocusDismissal(node);
         }
@@ -112,7 +155,6 @@ public partial class MainWindow : Window, IHotkeySnapshotRegistrar, INotifyPrope
             // on some DPI/scaling combinations: the popup is already clipped before it can move.
             comboBox.PreviewMouseDown += ComboBox_PreviewMouseDown;
             comboBox.PreviewKeyDown += ComboBox_PreviewKeyDown;
-            comboBox.PreviewMouseWheel += ComboBox_PreviewMouseWheel;
             comboBox.DropDownOpened += ComboBox_DropDownOpened;
         }
 
@@ -137,39 +179,51 @@ public partial class MainWindow : Window, IHotkeySnapshotRegistrar, INotifyPrope
         if (opensDropDown) ConfigureComboBoxPopup(comboBox);
     }
 
-    /// <summary>
-    /// When a ComboBox menu is closed, do not let the mouse wheel silently change
-    /// the selected option, even if the control still has keyboard focus. Route the wheel to the containing page's
-    /// outer ScrollViewer instead, so the page remains scrollable using the same scrollbar.
-    /// </summary>
-    private void ComboBox_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
+    private void PageWheel(object sender, MouseWheelEventArgs e) => ScrollPage(sender, e);
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ScrollViewer, WheelState> WheelStates = new();
+    private sealed class WheelState
     {
-        if (sender is not ComboBox comboBox || comboBox.IsDropDownOpen)
-            return;
-
-        ScrollViewer? pageScrollViewer = FindAncestorScrollViewer(comboBox);
-        if (pageScrollViewer is not null)
-        {
-            double wheelLines = SystemParameters.WheelScrollLines;
-            if (wheelLines <= 0) wheelLines = 3;
-            double offsetDelta = -(e.Delta / 120.0) * wheelLines * 16.0;
-            pageScrollViewer.ScrollToVerticalOffset(pageScrollViewer.VerticalOffset + offsetDelta);
-        }
-
-        // Suppress ComboBox's built-in wheel-to-selection behavior while its menu is closed.
-        e.Handled = true;
+        public double Pending;
+        public bool Scheduled;
     }
 
-    private static ScrollViewer? FindAncestorScrollViewer(DependencyObject child)
+    internal static void ScrollPage(object sender, MouseWheelEventArgs e)
     {
-        DependencyObject? node = GetParentForFocusDismissal(child);
-        while (node is not null)
+        if (sender is not ScrollViewer page || e.Handled) return;
+        ScrollViewer target = page;
+        for (var node = e.OriginalSource as DependencyObject; node != null && node != page;
+            node = GetParentForFocusDismissal(node))
         {
-            if (node is ScrollViewer scrollViewer)
-                return scrollViewer;
-            node = GetParentForFocusDismissal(node);
+            if (node is ComboBox { IsDropDownOpen: true } or ComboBoxItem) return;
+            if (node is ScrollViewer inner && inner.ScrollableHeight > 0 &&
+                (e.Delta > 0 ? inner.VerticalOffset > 0 : inner.VerticalOffset < inner.ScrollableHeight))
+            {
+                target = inner;
+                break;
+            }
         }
-        return null;
+        // Consume the preview so a closed ComboBox never changes selection on scroll.
+        e.Handled = true;
+        if (target.ScrollableHeight <= 0 || e.Delta == 0) return;
+        var state = WheelStates.GetOrCreateValue(target);
+        // Preserve fractional wheel deltas from precision touchpads. Apply at most one
+        // offset per frame rather than one full WPF scroll step per input packet.
+        double delta = -e.Delta * (24.0 / Mouse.MouseWheelDeltaForOneLine);
+        if (delta * state.Pending < 0) state.Pending = 0;
+        state.Pending = Math.Clamp(state.Pending + delta, -48, 48);
+        if (state.Scheduled) return;
+        state.Scheduled = true;
+        target.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Render, new Action(() => FlushWheel(target)));
+    }
+
+    internal static void FlushWheel(ScrollViewer target)
+    {
+        if (!WheelStates.TryGetValue(target, out var state) || !state.Scheduled) return;
+        state.Scheduled = false;
+        double offset = Math.Clamp(target.VerticalOffset + state.Pending, 0, target.ScrollableHeight);
+        state.Pending = 0;
+        target.ScrollToVerticalOffset(offset);
     }
 
     private void ComboBox_DropDownOpened(object? sender, EventArgs e)
@@ -267,10 +321,6 @@ public partial class MainWindow : Window, IHotkeySnapshotRegistrar, INotifyPrope
         }
     }
 
-    /// <summary>Clamps the loaded values into the ranges the UI accepts, so the first render
-    /// never looks like a user edit.</summary>
-    private void NormalizeDraftValues() => NormalizeSettings(_draftSettings);
-
     /// <summary>Validate persisted values before either the UI or services use them.</summary>
     private static void NormalizeSettings(OverlaySettings settings)
     {
@@ -280,16 +330,8 @@ public partial class MainWindow : Window, IHotkeySnapshotRegistrar, INotifyPrope
         settings.KeyboardVolumeUp ??= "Ctrl+Shift+Up";
         settings.KeyboardVolumeDown ??= "Ctrl+Shift+Down";
 
-        settings.RecoveryWaitSeconds = Math.Clamp(settings.RecoveryWaitSeconds, 0, 600);
-        settings.RecoveryQueueXPercent = Math.Clamp(settings.RecoveryQueueXPercent, 0, 100);
-        settings.RecoveryQueueYPercent = Math.Clamp(settings.RecoveryQueueYPercent, 0, 100);
-        settings.RecoverySongXPercent = Math.Clamp(settings.RecoverySongXPercent, 0, 100);
-        settings.RecoverySongYPercent = Math.Clamp(settings.RecoverySongYPercent, 0, 100);
-        settings.RecoveryQueueMethod = settings.RecoveryQueueMethod is "Keyboard" or "Mouse" ? settings.RecoveryQueueMethod : "Keyboard";
-        settings.RecoverySongMethod = settings.RecoverySongMethod is "Keyboard" or "Mouse" ? settings.RecoverySongMethod : "Mouse";
-
         settings.LyricsFontSize = !double.IsFinite(settings.LyricsFontSize) ? 26 : Math.Clamp(settings.LyricsFontSize, 10, 120);
-        settings.LyricsTranslationFontSize = !double.IsFinite(settings.LyricsTranslationFontSize) ? 16 : Math.Clamp(settings.LyricsTranslationFontSize, 8, 96);
+        settings.LyricsTranslationFontSize = OverlaySettings.NormalizeTranslationSize(settings.LyricsTranslationFontSize);
         settings.LyricsOpacity = LyricStyle.ClampOpacity(settings.LyricsOpacity);
         settings.LyricsColor = LyricStyle.Normalize(settings.LyricsColor);
         settings.LyricsCurrentColor = LyricStyle.Normalize(settings.LyricsCurrentColor);
@@ -300,7 +342,9 @@ public partial class MainWindow : Window, IHotkeySnapshotRegistrar, INotifyPrope
         settings.LyricsOrientation = settings.LyricsOrientation == "Vertical" ? "Vertical" : "Horizontal";
         settings.LyricsVerticalAlignment = settings.LyricsVerticalAlignment is "Top" or "Bottom" ? settings.LyricsVerticalAlignment : "Center";
         settings.LyricsVerticalAnchor = settings.LyricsVerticalAnchor is "Left" or "Right" ? settings.LyricsVerticalAnchor : "Center";
-        settings.LyricsWordVerticalLayout = settings.LyricsWordVerticalLayout is "Diagonal" or "RightAligned" ? settings.LyricsWordVerticalLayout : "RightStacked";
+        var order = LyricsService.Order(settings.LyricsPriority);
+        settings.LyricsPriority = order.SequenceEqual(LyricsService.AllProviderNames) ? "" : string.Join('|', order);
+        settings.LyricsWordVerticalLayout = settings.LyricsWordVerticalLayout is "Rotate90" or "Diagonal" or "RightAligned" ? settings.LyricsWordVerticalLayout : "RightStacked";
         settings.LyricsNonWordVerticalLayout = settings.LyricsNonWordVerticalLayout is "RightStacked" or "RightAligned" ? settings.LyricsNonWordVerticalLayout : "Diagonal";
         settings.LyricsNextLineMode = settings.LyricsNextLineMode is "Hidden" or "Translation" ? settings.LyricsNextLineMode : "NextLine";
         settings.LyricsVerticalTranslationLayout = settings.LyricsVerticalTranslationLayout is "LeftVertical" or "RightVertical" ? settings.LyricsVerticalTranslationLayout : "BottomSmall";
@@ -333,6 +377,7 @@ public partial class MainWindow : Window, IHotkeySnapshotRegistrar, INotifyPrope
         // loaded window is always the one the user is looking at; never hide it again here or
         // the tray's "打开设置" would immediately disappear.
         RunStartupInitialization();
+
     }
 
     private void RunStartupInitialization()
@@ -340,98 +385,163 @@ public partial class MainWindow : Window, IHotkeySnapshotRegistrar, INotifyPrope
         if (_startupInitialized) return;
         _startupInitialized = true;
 
-        RegisterHotkeys();
-        // The shell can silently drop an icon registered before the taskbar is ready, so
-        // register it again once the window exists.
-        _trayIconService.EnsureVisible();
-        if (_settings.LyricsEnabled) ShowLyricsWindow();
-        if (_settings.HideWindowOnStartup && !_trayIconService.IsIconAvailable)
-            StatusText = "托盘图标未能注册，已保持设置窗口可见；原因见“通用设置 → 任务栏图标”。";
-        UpdateTrayStatus();
-        if (_settings.HideWindowOnStartup) ShowTrayHintIfNeeded();
-        if (!_trayIconService.IsIconAvailable && ProcessIntegrity.IsLowOrBelow) ShowLowIntegrityWarning();
-        if (_settings.StartupPlaybackRecovery)
+        // Keep the actual Windows startup registration in sync with the persisted setting. The
+        // comparison skips the registry work (and keeps a manual Windows "disabled" state only as
+        // long as it matches) unless the registration is missing, stale or out of sync.
+        if (_settings.StartWithWindows != StartupService.IsEnabled)
         {
-            _startupRecoveryCancellation = new CancellationTokenSource();
-            _ = RunStartupPlaybackRecoveryAsync(_startupRecoveryCancellation.Token);
+            bool startupRegistrationOk = StartupService.TrySetEnabled(_settings.StartWithWindows, out string? startupError);
+            _startupRegistrationWarning = startupRegistrationOk
+                ? startupError ?? string.Empty
+                : $"开机启动同步失败：{startupError}";
+            if (!startupRegistrationOk)
+                CrashLog.Write(new InvalidOperationException(_startupRegistrationWarning), "Startup:SynchronizeOnLaunch");
         }
+
+        RegisterHotkeys(_settings);
+        if (_settings.LyricsEnabled) _ = StartLyricsAsync();
+        if (_settings.HideWindowOnStartup && !_trayIconService.IsIconAvailable)
+            StatusText = "托盘暂不可用，设置窗口将保持可见。";
+        if (_settings.HideWindowOnStartup) ShowTrayHintIfNeeded();
+        if (_settings.StartupPlaybackRecovery && !Environment.GetCommandLineArgs().Contains("--skip-autoplay"))
+            _ = RunRecoveryAsync(manual: false);
+        if (!string.IsNullOrWhiteSpace(_startupRegistrationWarning))
+            StatusText = _startupRegistrationWarning;
     }
 
-    /// <summary>Pushes the staged settings into the controls. The caller owns
-    /// <see cref="_isLoadingSettings"/> so nested loads (reset, constructor) stay quiet.</summary>
     private void LoadSettingsToUi()
     {
-        PreviousBox.Text = _draftSettings.KeyboardPrevious;
-        NextBox.Text = _draftSettings.KeyboardNext;
-        ToggleBox.Text = _draftSettings.KeyboardToggle;
-        VolumeUpBox.Text = _draftSettings.KeyboardVolumeUp;
-        VolumeDownBox.Text = _draftSettings.KeyboardVolumeDown;
-        CloseToTrayCheckBox.IsChecked = _draftSettings.CloseToTray;
-        HideOnStartupCheckBox.IsChecked = _draftSettings.HideWindowOnStartup;
-        StartWithWindowsCheckBox.IsChecked = _draftSettings.StartWithWindows;
-        StartupPlaybackRecoveryCheckBox.IsChecked = _draftSettings.StartupPlaybackRecovery;
-        RecoveryWaitSecondsBox.Text = _draftSettings.RecoveryWaitSeconds.ToString();
-        RecoveryQueueXBox.Text = _draftSettings.RecoveryQueueXPercent.ToString();
-        RecoveryQueueYBox.Text = _draftSettings.RecoveryQueueYPercent.ToString();
-        RecoverySongXBox.Text = _draftSettings.RecoverySongXPercent.ToString();
-        RecoverySongYBox.Text = _draftSettings.RecoverySongYPercent.ToString();
-        RecoveryQueueMethodBox.SelectedValue = _draftSettings.RecoveryQueueMethod;
-        RecoverySongMethodBox.SelectedValue = _draftSettings.RecoverySongMethod;
-        LyricsEnabledCheckBox.IsChecked = _draftSettings.LyricsEnabled;
-        LyricsFontSizeBox.Text = _draftSettings.LyricsFontSize.ToString("0.##", CultureInfo.CurrentCulture);
-        LyricsTranslationFontSizeBox.Text = _draftSettings.LyricsTranslationFontSize.ToString("0.##", CultureInfo.CurrentCulture);
-        LyricsOpacityBox.Text = (_draftSettings.LyricsOpacity * 100).ToString("0.##", CultureInfo.CurrentCulture);
-        LyricsColorBox.Text = _draftSettings.LyricsColor;
-        LyricsCurrentColorBox.Text = _draftSettings.LyricsCurrentColor;
-        LyricsNextColorBox.Text = _draftSettings.LyricsNextColor;
-        LyricsHorizontalTranslationLayoutBox.SelectedValue = _draftSettings.LyricsHorizontalTranslationLayout;
-        UpdateLyricsColorSwatch();
-        LyricsAlignmentBox.SelectedValue = _draftSettings.LyricsAlignment;
-        LyricsOrientationBox.SelectedValue = _draftSettings.LyricsOrientation;
-        LyricsVerticalAlignmentBox.SelectedValue = _draftSettings.LyricsVerticalAlignment;
-        LyricsOffsetBox.Text = _draftSettings.LyricsOffsetMilliseconds.ToString();
-        LyricsVerticalAnchorBox.SelectedValue = _draftSettings.LyricsVerticalAnchor;
-        LyricsWordVerticalLayoutBox.SelectedValue = _draftSettings.LyricsWordVerticalLayout;
-        LyricsNonWordVerticalLayoutBox.SelectedValue = _draftSettings.LyricsNonWordVerticalLayout;
-        LyricsNextLineModeBox.SelectedValue = _draftSettings.LyricsNextLineMode;
-        LyricsVerticalTranslationLayoutBox.SelectedValue = _draftSettings.LyricsVerticalTranslationLayout;
-        LyricsTranslationCheckBox.IsChecked = _draftSettings.LyricsTranslationEnabled;
-        LyricsBackgroundCheckBox.IsChecked = _draftSettings.LyricsBackgroundEnabled;
-        UpdateVerticalControlsEnabled();
+        PreviousBox.Text = _input.KeyboardPrevious;
+        NextBox.Text = _input.KeyboardNext;
+        ToggleBox.Text = _input.KeyboardToggle;
+        VolumeUpBox.Text = _input.KeyboardVolumeUp;
+        VolumeDownBox.Text = _input.KeyboardVolumeDown;
+        CloseToTrayCheckBox.IsChecked = _input.CloseToTray;
+        HideOnStartupCheckBox.IsChecked = _input.HideWindowOnStartup;
+        StartWithWindowsCheckBox.IsChecked = _input.StartWithWindows;
+        StartupPlaybackRecoveryCheckBox.IsChecked = _input.StartupPlaybackRecovery;
+        AllowQueueFallbackCheckBox.IsChecked = _input.AllowQueueFallback;
+<<<<<<< HEAD
+        QueueTimeoutBox.Text = _input.QueueTimeoutSeconds.ToString();
+        PlaylistTimeoutBox.Text = _input.PlaylistTimeoutSeconds.ToString();
+=======
+>>>>>>> b12747fc4eccc9173fd3dd27a8de2bd6e093f497
+        LyricsEnabledCheckBox.IsChecked = _input.LyricsEnabled;
+        LyricsBackgroundCheckBox.IsChecked = _input.LyricsBackgroundEnabled;
+        RefreshOrder(string.IsNullOrEmpty(_input.LyricsPriority) ? 0 : 1);
+        SidePaddingBox.Text = _input.LyricsSidePadding.ToString();
+        ColumnGapBox.Text = _input.LyricsColumnGap.ToString();
+        LyricsFontSizeBox.Text = _input.LyricsFontSize.ToString("0.##", CultureInfo.CurrentCulture);
+        LyricsTranslationFontSizeBox.Text = _input.LyricsTranslationFontSize.ToString("0.##", CultureInfo.CurrentCulture);
+        _colors.Load(_input);
+        LyricsHorizontalTranslationLayoutBox.SelectedValue = _input.LyricsHorizontalTranslationLayout;
+        LyricsAlignmentBox.SelectedValue = _input.LyricsAlignment;
+        LyricsOrientationBox.SelectedValue = _input.LyricsOrientation;
+        LyricsVerticalAlignmentBox.SelectedValue = _input.LyricsVerticalAlignment;
+        LyricsOffsetBox.Text = _input.LyricsOffsetMilliseconds.ToString();
+        LyricsVerticalAnchorBox.SelectedValue = _input.LyricsVerticalAnchor;
+        LyricsWordVerticalLayoutBox.SelectedValue = _input.LyricsWordVerticalLayout;
+        LyricsNonWordVerticalLayoutBox.SelectedValue = _input.LyricsNonWordVerticalLayout;
+        LyricsNextLineModeBox.SelectedValue = _input.LyricsNextLineMode;
+        LyricsVerticalTranslationLayoutBox.SelectedValue = _input.LyricsVerticalTranslationLayout;
+        LyricsTranslationCheckBox.IsChecked = _input.LyricsTranslationEnabled;
+        UpdateLyricsOptions();
     }
 
-    private void UpdateVerticalControlsEnabled()
+    private void RefreshOrder(int selected)
     {
-        bool enabled = _draftSettings.LyricsOrientation == "Vertical";
-        LyricsVerticalAlignmentBox.IsEnabled = enabled;
-        LyricsVerticalAnchorBox.IsEnabled = enabled;
-        LyricsWordVerticalLayoutBox.IsEnabled = enabled;
-        LyricsNonWordVerticalLayoutBox.IsEnabled = enabled;
-        LyricsVerticalTranslationLayoutBox.IsEnabled = enabled;
+        var names = LyricsService.Order(_input.LyricsPriority).Select(LyricsService.DisplayName).ToArray();
+        PrioritySummary.Text = string.Join("  →  ", names);
+        // The shared ComboBox template displays SelectedItem.Content.
+        if (PrioritySource.Items.Count == 0)
+        {
+            PrioritySource.Items.Add(new ComboBoxItem { Content = "默认优先级" });
+            foreach (var _ in names) PrioritySource.Items.Add(new ComboBoxItem());
+        }
+        for (int i = 0; i < names.Length; i++)
+            ((ComboBoxItem)PrioritySource.Items[i + 1]).Content = $"{i + 1}.  {names[i]}";
+        PrioritySource.SelectedIndex = selected;
+        UpdatePriorityButtons();
     }
 
-    private void HotkeyBox_PreviewMouseDown(object sender, MouseButtonEventArgs e)
+    private void UpdatePriorityButtons()
     {
-        if (sender is not TextBox box) return;
+        int index = PrioritySource.SelectedIndex;
+        PriorityUp.IsEnabled = index > 1;
+        PriorityDown.IsEnabled = index > 0 && index < PrioritySource.Items.Count - 1;
+    }
+
+    private void PrioritySourceChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_isLoadingSettings) return;
+        UpdatePriorityButtons();
+        if (PrioritySource.SelectedIndex != 0 || string.IsNullOrEmpty(_input.LyricsPriority)) return;
+        _input.LyricsPriority = "";
+        RefreshOrder(0);
+        CommitSettings(lyrics: true);
+    }
+
+    private void ChangePriority(object sender, RoutedEventArgs e)
+    {
+        int delta = int.Parse((string)((Button)sender).Tag, CultureInfo.InvariantCulture);
+        string[] order = LyricsService.Order(_input.LyricsPriority);
+        int i = PrioritySource.SelectedIndex - 1;
+        if (i < 0 || i + delta < 0 || i + delta >= order.Length) return;
+        (order[i], order[i + delta]) = (order[i + delta], order[i]);
+        _input.LyricsPriority = order.SequenceEqual(LyricsService.AllProviderNames)
+            ? "" : string.Join('|', order);
+        RefreshOrder(i + delta + 1);
+        CommitSettings(lyrics: true);
+    }
+
+    private void UpdateLyricsOptions()
+    {
+        bool enabled = _input.LyricsOrientation == "Vertical";
+        HorizontalOptions.Visibility = enabled ? Visibility.Collapsed : Visibility.Visible;
+        VerticalOptions.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
+        LyricsHorizontalTranslationLayoutBox.Visibility = HorizontalOptions.Visibility;
+        LyricsVerticalTranslationLayoutBox.Visibility = VerticalOptions.Visibility;
+        LyricsHorizontalTranslationLayoutBox.IsEnabled = _input.LyricsTranslationEnabled;
+        LyricsVerticalTranslationLayoutBox.IsEnabled = _input.LyricsTranslationEnabled;
+        bool diagonal = _input.LyricsWordVerticalLayout == "Diagonal" ||
+                        _input.LyricsNonWordVerticalLayout == "Diagonal";
+        ColumnGapBox.IsEnabled = (diagonal && _input.LyricsNextLineMode != "Hidden") ||
+            (_input.LyricsTranslationEnabled && _input.LyricsVerticalTranslationLayout != "BottomSmall");
+    }
+
+    private void ResetTranslationSize_Click(object sender, RoutedEventArgs e) =>
+        LyricsTranslationFontSizeBox.Text = OverlaySettings.DefaultTranslationSize.ToString(CultureInfo.CurrentCulture);
+
+    private void BeginHotkeyCapture(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Views.ShortcutButton box || _capturingBox == box) return;
 
         // Windows consumes registered global hotkey chords before WPF can capture them.
         // Temporarily unregister all shortcuts while recording a new binding.
+        if (!box.IsKeyboardFocused && !box.Focus()) return;
+        _hotkeyService.Clear();
         _capturingBox = box;
-        box.Focus();
-        box.SelectAll();
-        StatusText = "正在设置快捷键：按住 Ctrl / Alt / Shift / Win，再按一个按键；按 Esc 取消。";
+        box.Recording = true;
+        StatusText = "按下组合键即可保存，按 Esc 取消录入。";
         e.Handled = true;
+    }
+
+    private void EndHotkeyCapture()
+    {
+        if (_capturingBox != null) _capturingBox.Recording = false;
+        _capturingBox = null;
+        if (!_isExiting) RegisterHotkeys(_settings);
     }
 
     private void HotkeyBox_PreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (sender is not TextBox box || _capturingBox != box) return;
+        if (sender is not Views.ShortcutButton box || _capturingBox != box) return;
 
         Key key = e.Key == Key.System ? e.SystemKey : e.Key;
         if (key == Key.Escape)
         {
-            box.Text = GetDraftSettingValue((string)box.Tag);
-            _capturingBox = null;
+            box.Text = GetSettingValue((string)box.Tag);
+            EndHotkeyCapture();
             StatusText = "已取消快捷键设置。";
             e.Handled = true;
             return;
@@ -461,31 +571,16 @@ public partial class MainWindow : Window, IHotkeySnapshotRegistrar, INotifyPrope
         }
 
         string hotkey = FormatHotkey(modifiers, mainKey);
-        HotkeyApplyResult result = KeyboardHotkeyBindingManager.Apply(
-            _draftSettings, ParseAction((string)box.Tag), hotkey, DraftHotkeyRegistrar.Instance);
-        StatusText = result.Message;
-
-        if (result.Success)
-        {
-            box.Text = hotkey;
-            MarkDraftChanged();
-            _capturingBox = null;
-        }
-        else
-        {
-            // Keep capture active after a conflict, and keep the OS from swallowing
-            // the next attempt with the old registered shortcut.
-        }
-
+        SaveHotkey((string)box.Tag, hotkey);
         e.Handled = true;
     }
 
     private void HotkeyBox_LostKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
     {
-        if (sender is not TextBox box || _capturingBox != box) return;
+        if (sender is not Views.ShortcutButton box || _capturingBox != box) return;
 
-        box.Text = GetDraftSettingValue((string)box.Tag);
-        _capturingBox = null;
+        box.Text = GetSettingValue((string)box.Tag);
+        EndHotkeyCapture();
         StatusText = "快捷键设置已取消。";
     }
 
@@ -510,30 +605,25 @@ public partial class MainWindow : Window, IHotkeySnapshotRegistrar, INotifyPrope
     private void DeleteHotkey_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button button) return;
-        string tag = (string)button.Tag;
-        HotkeyApplyResult result = KeyboardHotkeyBindingManager.Apply(_draftSettings, ParseAction(tag), string.Empty, DraftHotkeyRegistrar.Instance);
-        if (result.Success)
-        {
-            SetBoxText(tag, string.Empty);
-            MarkDraftChanged();
-        }
-        StatusText = result.Message;
+        if (_capturingBox is not null) EndHotkeyCapture();
+        SaveHotkey((string)button.Tag, string.Empty);
     }
 
-    public bool TryRegisterSnapshot(IReadOnlyDictionary<AppAction, string> hotkeys, AppAction requiredAction)
-        => RegisterHotkeySnapshotDirect(hotkeys, requiredAction);
-
-    private bool RegisterHotkeys()
-        => RegisterHotkeySnapshotDirect(KeyboardHotkeyBindingManager.CreateSnapshot(_settings), requiredAction: null);
-
-    private bool RegisterHotkeySnapshotDirect(
-        IReadOnlyDictionary<AppAction, string> hotkeys,
-        AppAction? requiredAction)
+    private void SaveHotkey(string tag, string hotkey)
     {
-        IReadOnlyDictionary<AppAction, string> previousSnapshot = requiredAction.HasValue
-            ? KeyboardHotkeyBindingManager.CreateSnapshot(_draftSettings)
-            : KeyboardHotkeyBindingManager.CreateSnapshot(_settings);
+        var action = ParseAction(tag);
+        var result = KeyboardHotkeyBindingManager.Apply(_input, action, hotkey);
+        StatusText = result.Message;
+        if (!result.Success) return;
+        if (_capturingBox != null) _capturingBox.Recording = false;
+        _capturingBox = null;
+        SetBoxText(tag, hotkey);
+        CommitSettings(hotkey: action);
+    }
 
+    private bool RegisterHotkeys(OverlaySettings settings, AppAction? requiredAction = null)
+    {
+        var hotkeys = KeyboardHotkeyBindingManager.CreateSnapshot(settings);
         try
         {
             _hotkeyService.Clear();
@@ -548,7 +638,7 @@ public partial class MainWindow : Window, IHotkeySnapshotRegistrar, INotifyPrope
 
         _hotkeyRegistrationWarning = string.Empty;
         var failedActions = new List<AppAction>();
-        var registeredCombinations = new Dictionary<HotkeyDefinition, AppAction>();
+        var registeredCombinations = new HashSet<HotkeyDefinition>();
 
         foreach ((AppAction action, string hotkeyText) in hotkeys)
         {
@@ -557,17 +647,9 @@ public partial class MainWindow : Window, IHotkeySnapshotRegistrar, INotifyPrope
             // Settings from older versions or a hand-edited JSON file may contain the same
             // chord under different spellings (for example, "Ctrl+Esc" and "Control+Escape").
             // The low-level volume hook can accept both, but then only the first action fires.
-            if (HotkeyParser.TryParse(hotkeyText, out HotkeyDefinition parsed)
-                && registeredCombinations.TryGetValue(parsed, out _))
+            if (!HotkeyParser.TryParse(hotkeyText, out HotkeyDefinition parsed) || registeredCombinations.Contains(parsed))
             {
                 failedActions.Add(action);
-                if (requiredAction == action)
-                {
-                    // Roll back to the snapshot that was active before this attempt. During
-                    // hotkey capture that is the draft snapshot, not necessarily saved settings.
-                    RegisterHotkeySnapshotDirect(previousSnapshot, requiredAction: null);
-                    return false;
-                }
                 continue;
             }
 
@@ -582,21 +664,8 @@ public partial class MainWindow : Window, IHotkeySnapshotRegistrar, INotifyPrope
                 registered = false;
             }
 
-            if (registered)
-            {
-                if (HotkeyParser.TryParse(hotkeyText, out parsed))
-                    registeredCombinations.TryAdd(parsed, action);
-                continue;
-            }
-
-            failedActions.Add(action);
-            if (requiredAction == action)
-            {
-                // The newly requested shortcut itself is unavailable. Restore the snapshot
-                // active before this attempt, then report failure to the binding editor.
-                RegisterHotkeySnapshotDirect(previousSnapshot, requiredAction: null);
-                return false;
-            }
+            if (registered) registeredCombinations.Add(parsed);
+            else failedActions.Add(action);
         }
 
         if (failedActions.Count > 0 && _capturingBox == null)
@@ -607,47 +676,15 @@ public partial class MainWindow : Window, IHotkeySnapshotRegistrar, INotifyPrope
             StatusText = _hotkeyRegistrationWarning;
         }
 
-        return true;
+        return !requiredAction.HasValue || !failedActions.Contains(requiredAction.Value);
     }
 
     private static string GetActionLabel(AppAction action) => KeyboardHotkeyBindingManager.GetUiLabel(action);
 
-    private async void HotkeyService_ActionRequested(object? sender, AppAction action)
+    private void HotkeyService_ActionRequested(object? sender, AppAction action)
     {
-        try
-        {
-            switch (action)
-            {
-                case AppAction.PreviousTrack: await _mediaService.PreviousAsync(); break;
-                case AppAction.NextTrack: await _mediaService.NextAsync(); break;
-                case AppAction.TogglePlayPause: await _mediaService.TogglePlayPauseAsync(); break;
-                case AppAction.VolumeUp: ChangeVolume(0.05f); break;
-                case AppAction.VolumeDown: ChangeVolume(-0.05f); break;
-            }
-        }
-        catch (Exception ex)
-        {
-            CrashLog.Write(ex, $"GlobalHotkey:{action}");
-            StatusText = $"快捷键执行失败：{ex.Message}";
-        }
-    }
-
-    private void ChangeVolume(float delta)
-    {
-        if (_volumeService.TryChange(delta, out float volume))
-            StatusText = $"Apple Music 音量：{volume:P0}";
-        else
-            StatusText = "没有找到正在输出声音的 Apple Music 音频会话。请先播放音乐。";
-    }
-
-    private async void Previous_Click(object sender, RoutedEventArgs e) => await RunMediaActionSafelyAsync(() => _mediaService.PreviousAsync(), "上一曲");
-    private async void Next_Click(object sender, RoutedEventArgs e) => await RunMediaActionSafelyAsync(() => _mediaService.NextAsync(), "下一曲");
-    private async void Toggle_Click(object sender, RoutedEventArgs e) => await RunMediaActionSafelyAsync(() => _mediaService.TogglePlayPauseAsync(), "播放/暂停");
-
-    private async void TestMedia_Click(object sender, RoutedEventArgs e)
-    {
-        if (await RunMediaActionSafelyAsync(() => _mediaService.TogglePlayPauseAsync(), "播放/暂停测试"))
-            StatusText = "已发送播放 / 暂停指令到 Apple Music。";
+        // The volume hook runs on its own thread. Only enqueue here.
+        if (_capturingBox is null && !_isExiting) _controls.Enqueue(action);
     }
 
     private void UpdateVersionText()
@@ -661,77 +698,11 @@ public partial class MainWindow : Window, IHotkeySnapshotRegistrar, INotifyPrope
                 buildTime = System.IO.File.GetLastWriteTime(path).ToString("yyyy-MM-dd HH:mm");
         }
         catch { }
-        VersionText.Text = $"v14.35 · 构建 {buildTime} · {Environment.OSVersion.Version}";
-    }
-
-    private bool _lowIntegrityWarningShown;
-
-    /// <summary>
-    /// A low-integrity (sandboxed) process cannot register a tray icon at all; explain the
-    /// reason instead of leaving the user with a silently missing icon.
-    /// </summary>
-    private void ShowLowIntegrityWarning()
-    {
-        if (_lowIntegrityWarningShown) return;
-        _lowIntegrityWarningShown = true;
-        try
-        {
-            // No owner: the main window may be hidden at startup, and a modal dialog owned by
-            // a hidden window can end up invisible.
-            MessageBox.Show(
-                $"程序当前以「{ProcessIntegrity.ToText()}」权限运行，Windows 会拒绝注册任务栏图标，也会拒绝写入开机启动项。\n\n" +
-                "常见原因：通过“低权限运行/沙箱运行”的启动器启动、被安全软件隔离运行，或启动方式被限制。\n\n" +
-                "建议：把 MusicFloat.exe 复制到本地普通目录（例如 D:\\Tools），右键文件 → 属性 → 勾选“解除锁定”，" +
-                "然后用普通用户双击运行。\n\n托盘图标不可用期间，关闭设置窗口只会最小化到任务栏，仍可从任务栏恢复。",
-                "任务栏图标无法注册", MessageBoxButton.OK, MessageBoxImage.Warning);
-            StatusText = "低权限进程无法注册托盘图标；已改为最小化到任务栏。";
-        }
-        catch (Exception ex)
-        {
-            CrashLog.Write(ex, "LowIntegrityWarning");
-        }
-    }
-
-    private void UpdateTrayStatus()
-    {
-        if (TrayStatusText is null) return;
-        if (_trayIconService.IsIconAvailable)
-        {
-            TrayStatusText.Text = "已注册";
-            TrayStatusText.ToolTip = null;
-            return;
-        }
-        string reason = string.IsNullOrWhiteSpace(_trayIconService.LastError) ? "未知原因" : _trayIconService.LastError;
-        TrayStatusText.Text = "未注册：" + reason;
-        TrayStatusText.ToolTip = reason;
-    }
-
-    private void ReRegisterTrayIcon_Click(object sender, RoutedEventArgs e)
-    {
-        _trayIconService.EnsureVisible();
-        UpdateTrayStatus();
-        if (_trayIconService.IsIconAvailable)
-        {
-            StatusText = "已重新注册任务栏图标。";
-            return;
-        }
-        string reason = string.IsNullOrWhiteSpace(_trayIconService.LastError) ? "未知原因" : _trayIconService.LastError;
-        StatusText = "任务栏图标注册失败：" + reason;
-        MessageBox.Show(this, reason, "任务栏图标注册失败", MessageBoxButton.OK, MessageBoxImage.Warning);
-    }
-
-    private void OpenTaskbarSettings_Click(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ms-settings:taskbar") { UseShellExecute = true });
-            StatusText = "已打开任务栏设置：在“其他系统托盘图标”里把 MusicFloat 设为“开”。";
-        }
-        catch (Exception ex)
-        {
-            CrashLog.Write(ex, "TrayIcon:OpenTaskbarSettings");
-            StatusText = "无法打开任务栏设置，请手动到“设置 → 个性化 → 任务栏”。";
-        }
+<<<<<<< HEAD
+        VersionText.Text = $"v{typeof(MainWindow).Assembly.GetName().Version?.ToString(3)} · 构建 {buildTime} · {Environment.OSVersion.Version}";
+=======
+        VersionText.Text = $"v{typeof(MainWindow).Assembly.GetName().Version?.ToString(2)} · 构建 {buildTime} · {Environment.OSVersion.Version}";
+>>>>>>> b12747fc4eccc9173fd3dd27a8de2bd6e093f497
     }
 
     /// <summary>
@@ -741,16 +712,13 @@ public partial class MainWindow : Window, IHotkeySnapshotRegistrar, INotifyPrope
     private void ShowTrayHintIfNeeded()
     {
         if (_settings.TrayHintShown || !_trayIconService.IsIconAvailable) return;
-        if (!_trayIconService.TryShowBalloon("MusicFloat 正在后台运行",
-                "如果任务栏通知区域没有直接看到图标，请点击「显示隐藏的图标」把它拖到任务栏上；" +
-                "也可以在下次启动后打开设置窗口。")) return;
+        if (!_trayIconService.TryShowBalloon("MusicFloat 正在后台运行", "点击托盘图标打开设置，右键可退出。")) return;
         _settings.TrayHintShown = true;
         // The hint is cosmetic: a failed save must not break startup.
         try
         {
             _settingsService.Save(_settings);
-            _draftSettings = CloneSettings(_settings);
-            _appliedSnapshot = SerializeSettings(_draftSettings);
+            _input = _settings with { };
         }
         catch (Exception ex)
         {
@@ -758,12 +726,50 @@ public partial class MainWindow : Window, IHotkeySnapshotRegistrar, INotifyPrope
         }
     }
 
+    private async Task StartLyricsAsync()
+    {
+        try
+        {
+            // Parse the cache off the dispatcher while the main window is opening.
+            await Task.Run(() => _lyrics.Value);
+            if (!_isExiting && _settings.LyricsEnabled) ShowLyricsWindow();
+        }
+        catch (Exception ex) { CrashLog.Write(ex, "Lyrics:Startup"); }
+    }
+
     private void ShowLyricsWindow()
     {
         if (_lyricsWindow is { IsVisible: true }) return;
-        _lyricsWindow = new Views.LyricsWindow(_lyricsService, _settings, ShowSettings, () => RequestApplicationExit());
-        _lyricsWindow.Closed += (_, _) => _lyricsWindow = null;
+        _lyricsWindow = new Views.LyricsWindow(_lyricsService, _settings, _colors, ShowSettings, () => RequestApplicationExit());
+        _lyricsWindow.SourceChanged += source => LyricsSourceText.Text = source;
+        _lyricsWindow.Closed += (_, _) =>
+        {
+            _lyricsWindow = null;
+            LyricsSourceText.Text = "启用悬浮歌词后显示当前来源。";
+        };
         _lyricsWindow.Show();
+    }
+
+    private void TimeoutBox_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter) return;
+        e.Handled = true;
+        Keyboard.ClearFocus();
+    }
+
+    private void TimeoutBox_LostKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
+    {
+        if (_isLoadingSettings || _isExiting || sender is not TextBox box) return;
+        bool queue = box == QueueTimeoutBox;
+        if (int.TryParse(box.Text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int seconds)
+            && seconds is >= 1 and <= OverlaySettings.MaxTimeout)
+        {
+            if (queue) _input.QueueTimeoutSeconds = seconds;
+            else _input.PlaylistTimeoutSeconds = seconds;
+            CommitSettings();
+        }
+        else StatusText = $"超时请输入 1–{OverlaySettings.MaxTimeout} 的整数，已保留原值。";
+        box.Text = (queue ? _settings.QueueTimeoutSeconds : _settings.PlaylistTimeoutSeconds).ToString();
     }
 
     private void BooleanSetting_Changed(object sender, RoutedEventArgs e)
@@ -772,138 +778,403 @@ public partial class MainWindow : Window, IHotkeySnapshotRegistrar, INotifyPrope
         bool value = box.IsChecked == true;
         switch (setting)
         {
-            case nameof(OverlaySettings.LyricsEnabled): _draftSettings.LyricsEnabled = value; break;
-            case nameof(OverlaySettings.CloseToTray): _draftSettings.CloseToTray = value; break;
-            case nameof(OverlaySettings.HideWindowOnStartup): _draftSettings.HideWindowOnStartup = value; break;
-            case nameof(OverlaySettings.StartWithWindows): _draftSettings.StartWithWindows = value; break;
-            case nameof(OverlaySettings.StartupPlaybackRecovery): _draftSettings.StartupPlaybackRecovery = value; break;
+            case nameof(OverlaySettings.LyricsEnabled): _input.LyricsEnabled = value; break;
+            case nameof(OverlaySettings.CloseToTray): _input.CloseToTray = value; break;
+            case nameof(OverlaySettings.HideWindowOnStartup): _input.HideWindowOnStartup = value; break;
+            case nameof(OverlaySettings.StartWithWindows): _input.StartWithWindows = value; break;
+            case nameof(OverlaySettings.AllowQueueFallback):
+                _input.AllowQueueFallback = value;
+                break;
+            case nameof(OverlaySettings.StartupPlaybackRecovery): _input.StartupPlaybackRecovery = value; break;
             default: return;
         }
-        MarkDraftChanged();
+        CommitSettings();
     }
 
     private void LyricsRetry_Click(object sender, RoutedEventArgs e)
     {
         if (!_settings.LyricsEnabled)
         {
-            StatusText = "请先勾选「启用」并点击「应用」，再重新查找歌词。";
+            LyricsActionStatusText.Text = "请先在「悬浮歌词」页启用桌面显示，再重新查找歌词。";
             return;
         }
 
         if (_lyricsWindow is not { IsVisible: true }) ShowLyricsWindow();
         _lyricsWindow?.RequestManualReload();
-        StatusText = "正在重新查找当前歌曲的歌词……";
+        LyricsActionStatusText.Text = "已请求重新查找当前歌曲的歌词。";
     }
 
-    private void LyricsOffsetBox_TextChanged(object sender, TextChangedEventArgs e)
+    private async void BlockWrongLyrics_Click(object sender, RoutedEventArgs e)
     {
-        if (_isLoadingSettings || _draftSettings is null) return;
-        // Do not rewrite the TextBox while the user is typing; accept signed integer
-        // milliseconds and clamp only the value staged for application.
-        if (int.TryParse(LyricsOffsetBox.Text, out int offset))
-            _draftSettings.LyricsOffsetMilliseconds = Math.Clamp(offset, -5000, 5000);
-        MarkDraftChanged();
-    }
-
-    private void LyricsOpacityBox_TextChanged(object sender, TextChangedEventArgs e)
-    {
-        if (_isLoadingSettings || _draftSettings is null) return;
-        // Accepted while typing: "80", "80%" or "0.8". The staged value is clamped to 5% - 100%.
-        _draftSettings.LyricsOpacity = LyricStyle.ParseOpacityPercent(LyricsOpacityBox.Text, _draftSettings.LyricsOpacity);
-        MarkDraftChanged();
-    }
-
-    private void LyricsOpacityBox_LostFocus(object sender, RoutedEventArgs e)
-    {
-        LyricsOpacityBox.Text = (_draftSettings.LyricsOpacity * 100).ToString("0.##", CultureInfo.CurrentCulture);
-    }
-
-    private void LyricsColor_TextChanged(object sender, TextChangedEventArgs e)
-    {
-        if (_isLoadingSettings || _draftSettings is null || sender is not TextBox box
-            || !LyricStyle.TryParseColor(box.Text, out _)) return;
-        SetLyricsColor(box, LyricStyle.Normalize(box.Text));
-        if (box == LyricsColorBox) UpdateLyricsColorSwatch();
-        MarkDraftChanged();
-    }
-
-    private void LyricsColor_LostFocus(object sender, RoutedEventArgs e)
-    {
-        if (sender is not TextBox box) return;
-        string previous = GetLyricsColor(box);
-        string color = LyricStyle.TryParseColor(box.Text, out _) ? LyricStyle.Normalize(box.Text) : previous;
-        box.Text = color;
-        SetLyricsColor(box, color);
-        if (box == LyricsColorBox) UpdateLyricsColorSwatch();
-        MarkDraftChanged();
-    }
-
-    private string GetLyricsColor(TextBox box) => box.Name switch
-    {
-        nameof(LyricsCurrentColorBox) => _draftSettings.LyricsCurrentColor,
-        nameof(LyricsNextColorBox) => _draftSettings.LyricsNextColor,
-        _ => _draftSettings.LyricsColor
-    };
-
-    private void SetLyricsColor(TextBox box, string color)
-    {
-        switch (box.Name)
+        try
         {
-            case nameof(LyricsCurrentColorBox): _draftSettings.LyricsCurrentColor = color; break;
-            case nameof(LyricsNextColorBox): _draftSettings.LyricsNextColor = color; break;
-            default: _draftSettings.LyricsColor = color; break;
+            PlaybackSnapshot? playback = await _mediaService.GetCurrentPlaybackAsync();
+            if (playback is null || string.IsNullOrWhiteSpace(playback.Title))
+            {
+                LyricsActionStatusText.Text = "没有正在播放的歌曲，先播放再点。";
+                return;
+            }
+
+            string? source = _lyricsWindow?.SourceFor(playback);
+            if (string.IsNullOrWhiteSpace(source))
+            {
+                LyricsActionStatusText.Text = "当前歌曲暂无来源信息。若正在使用旧版缓存，请先点“重新查找歌词”。";
+                return;
+            }
+
+            bool exhausted = _lyricsService.BlockSource(playback.Title, playback.Artist, source);
+            if (_settings.LyricsEnabled)
+            {
+                if (_lyricsWindow is not { IsVisible: true }) ShowLyricsWindow();
+                _lyricsWindow?.RequestManualReload();
+            }
+
+            LyricsActionStatusText.Text = exhausted
+                ? $"「{source}」是这首歌的最后一个来源：{playback.Title} 以后不再显示歌词（已加入「无需歌词的歌曲」）。"
+                : $"已排除来源「{source}」，正在换下一个来源查找这首歌。";
+            RefreshSuppressedList();
+        }
+        catch (Exception ex)
+        {
+            CrashLog.Write(ex, "Lyrics:Block");
+            LyricsActionStatusText.Text = "标记失败：" + ex.Message;
         }
     }
 
-    private void LyricsPickColor_Click(object sender, RoutedEventArgs e)
+    private void ClearBlockedLyrics_Click(object sender, RoutedEventArgs e)
     {
-        var current = LyricStyle.ParseColor(_draftSettings.LyricsColor);
-        using var dialog = new Forms.ColorDialog
+        try
         {
-            FullOpen = true,
-            AnyColor = true,
-            Color = System.Drawing.Color.FromArgb(current.R, current.G, current.B)
-        };
-        if (dialog.ShowDialog(new Win32WindowHandle(new WindowInteropHelper(this).Handle)) != Forms.DialogResult.OK) return;
-        var picked = System.Windows.Media.Color.FromRgb(dialog.Color.R, dialog.Color.G, dialog.Color.B);
-        _draftSettings.LyricsColor = LyricStyle.ToHex(picked);
-        LyricsColorBox.Text = _draftSettings.LyricsColor;
-        UpdateLyricsColorSwatch();
-        MarkDraftChanged();
+            _lyricsService.ClearBlocked();
+            LyricsActionStatusText.Text = "已清除全部「歌词不对」标记，这些歌会恢复正常查找。";
+            RefreshSuppressedList();
+            if (_settings.LyricsEnabled)
+            {
+                if (_lyricsWindow is not { IsVisible: true }) ShowLyricsWindow();
+                _lyricsWindow?.RequestManualReload();
+            }
+        }
+        catch (Exception ex)
+        {
+            CrashLog.Write(ex, "Lyrics:BlockClear");
+            LyricsActionStatusText.Text = "清除失败：" + ex.Message;
+        }
     }
 
-    private void UpdateLyricsColorSwatch() => LyricsColorSwatch.Background = LyricStyle.CreateBrush(_draftSettings.LyricsColor);
-
-    /// <summary>
-    /// Commits whatever is currently typed in the opacity / color boxes. Needed because the
-    /// Apply button is not focusable, so a still-focused box may never raise LostFocus.
-    /// </summary>
-    private void NormalizeLyricsInputs()
+    /// <summary>Updates the counter next to the "view list" button; the list itself is its own window.</summary>
+    private void RefreshSuppressedList()
     {
-        // ApplyButton is deliberately not focusable; a TextBox may retain focus when clicked,
-        // so LostFocus-only handlers are not a reliable commit boundary.
-        _draftSettings.LyricsFontSize = ParseFiniteNumber(LyricsFontSizeBox.Text, _draftSettings.LyricsFontSize, 10, 120);
-        LyricsFontSizeBox.Text = _draftSettings.LyricsFontSize.ToString("0.##");
+        try
+        {
+            IReadOnlyDictionary<string, IReadOnlyList<string>> map = _lyricsService.GetRejectedMap();
+            int suppressed = map.Count(pair => pair.Value.Count >= LyricsService.AllProviderNames.Length);
+            SuppressedCountText.Text = map.Count == 0
+                ? "暂无标记"
+                : $"已标记 {map.Count} 首，其中 {suppressed} 首已排除全部来源";
+        }
+        catch (Exception ex)
+        {
+            CrashLog.Write(ex, "Lyrics:BlockList");
+        }
+    }
 
-        _draftSettings.LyricsTranslationFontSize = ParseFiniteNumber(LyricsTranslationFontSizeBox.Text, _draftSettings.LyricsTranslationFontSize, 8, 96);
-        LyricsTranslationFontSizeBox.Text = _draftSettings.LyricsTranslationFontSize.ToString("0.##");
+    private void ShowSuppressed_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var window = new Views.SuppressedLyricsWindow(_lyricsService) { Owner = this };
+            window.Changed += RefreshSuppressedList;
+            window.ShowDialog();
+        }
+        catch (Exception ex)
+        {
+            CrashLog.Write(ex, "Lyrics:BlockListWindow");
+            LyricsActionStatusText.Text = "无法打开列表：" + ex.Message;
+        }
+    }
 
-        _draftSettings.LyricsOffsetMilliseconds = int.TryParse(LyricsOffsetBox.Text, out int offset)
-            ? Math.Clamp(offset, -5000, 5000) : _draftSettings.LyricsOffsetMilliseconds;
-        LyricsOffsetBox.Text = _draftSettings.LyricsOffsetMilliseconds.ToString();
+    private void ClearLyricsCache_Click(object sender, RoutedEventArgs e)
+    {
+        _lyricsService.ClearCache();
+        if (_settings.LyricsEnabled)
+        {
+            if (_lyricsWindow is not { IsVisible: true }) ShowLyricsWindow();
+            _lyricsWindow?.RequestManualReload();
+            LyricsActionStatusText.Text = "歌词缓存已清除，正在重新查找当前歌曲的歌词。";
+        }
+        else
+        {
+            LyricsActionStatusText.Text = "歌词缓存已清除。启用悬浮歌词后即可重新查找。";
+        }
+    }
 
-        NormalizeRecoveryWaitSeconds();
-        NormalizeRecoveryCoordinates();
+    private void SetPlaylistBusy(bool busy)
+    {
+        PlaylistScanButton.IsEnabled = PlaylistMusicScanButton.IsEnabled =
+            PlaylistDownloadButton.IsEnabled = PlaylistPruneButton.IsEnabled = !busy;
+        LyricsCacheClearButton.IsEnabled = !busy;
+        if (!busy) RefreshPlaylistCacheInfo();
+    }
 
-        _draftSettings.LyricsOpacity = LyricStyle.ParseOpacityPercent(LyricsOpacityBox.Text, _draftSettings.LyricsOpacity);
-        LyricsOpacityBox.Text = (_draftSettings.LyricsOpacity * 100).ToString("0.##", CultureInfo.CurrentCulture);
-        _draftSettings.LyricsColor = NormalizeColorOrKeep(LyricsColorBox.Text, _draftSettings.LyricsColor);
-        _draftSettings.LyricsCurrentColor = NormalizeColorOrKeep(LyricsCurrentColorBox.Text, _draftSettings.LyricsCurrentColor);
-        _draftSettings.LyricsNextColor = NormalizeColorOrKeep(LyricsNextColorBox.Text, _draftSettings.LyricsNextColor);
-        LyricsColorBox.Text = _draftSettings.LyricsColor;
-        LyricsCurrentColorBox.Text = _draftSettings.LyricsCurrentColor;
-        LyricsNextColorBox.Text = _draftSettings.LyricsNextColor;
-        UpdateLyricsColorSwatch();
+    private async void PlaylistMusicScan_Click(object sender, RoutedEventArgs e)
+    {
+<<<<<<< HEAD
+        using var cancellation = new CancellationTokenSource();
+        _playlistScanCancellation = cancellation;
+=======
+>>>>>>> b12747fc4eccc9173fd3dd27a8de2bd6e093f497
+        SetPlaylistBusy(true);
+        PlaylistStatusText.Text = "正在读取 Apple Music 当前播放列表（列表会自动滚动，读完回到顶部）……";
+        var progress = new Progress<string>(text => PlaylistStatusText.Text = text);
+        try
+        {
+            var scanner = new AppleMusicWindowService();
+<<<<<<< HEAD
+            IReadOnlyList<PlaylistTrack> tracks = await scanner.ReadPlaylistAsync(progress,
+                cancellation.Token, _settings.PlaylistTimeoutSeconds);
+            cancellation.Token.ThrowIfCancellationRequested();
+=======
+            IReadOnlyList<PlaylistTrack> tracks = await scanner.ReadPlaylistAsync(progress, CancellationToken.None);
+>>>>>>> b12747fc4eccc9173fd3dd27a8de2bd6e093f497
+            if (tracks.Count == 0)
+            {
+                PlaylistStatusText.Text = "没有读到歌曲列表。请先在 Apple Music 里打开「播放列表」并停留在歌单页，然后重试。";
+            }
+            else
+            {
+                _playlistCache.SetScanned(tracks);
+                PlaylistStatusText.Text = $"已从 Apple Music 读取 {_playlistCache.LastScanned.Count} 首：{string.Join("、", tracks.Take(5).Select(track => track.Title))}"
+                    + (tracks.Count > 5 ? " …" : string.Empty);
+            }
+        }
+<<<<<<< HEAD
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+        catch (TimeoutException ex)
+        {
+            PlaylistStatusText.Text = ex.Message;
+        }
+=======
+>>>>>>> b12747fc4eccc9173fd3dd27a8de2bd6e093f497
+        catch (Exception ex)
+        {
+            CrashLog.Write(ex, "Playlist:MusicScan");
+            PlaylistStatusText.Text = "读取失败：" + ex.Message;
+        }
+        finally
+        {
+<<<<<<< HEAD
+            _playlistScanCancellation = null;
+            if (!_isExiting) SetPlaylistBusy(false);
+=======
+            SetPlaylistBusy(false);
+>>>>>>> b12747fc4eccc9173fd3dd27a8de2bd6e093f497
+        }
+    }
+
+    private void CacheTabSelected(object sender, RoutedEventArgs e)
+    {
+        if (_isLoadingSettings || !ReferenceEquals(sender, e.OriginalSource) || CacheTab?.IsSelected != true) return;
+        RefreshPlaylistCacheInfo();
+        RefreshSuppressedList();
+    }
+
+    private int _cacheInfoDirty = 1;
+    private IReadOnlyList<PlaylistTrack>? _countedPlaylist;
+    private HashSet<string> _playlistKeys = new(StringComparer.Ordinal);
+
+    // Coalesce notifications from playback and background downloads. A hidden or busy
+    // page stays dirty until it becomes visible or the batch finishes.
+    private void CacheKeysChanged()
+    {
+        if (Interlocked.Exchange(ref _cacheInfoDirty, 1) != 0 || Dispatcher.HasShutdownStarted) return;
+        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, new Action(RefreshPlaylistCacheInfo));
+    }
+
+    private void RefreshPlaylistCacheInfo()
+    {
+        if (_isLoadingSettings || _isExiting || !IsVisible || WindowState == WindowState.Minimized ||
+            CacheTab?.IsSelected != true || !PlaylistScanButton.IsEnabled) return;
+        try
+        {
+            var scanned = _playlistCache.LastScanned;
+            bool changed = !ReferenceEquals(scanned, _countedPlaylist);
+            if (Interlocked.Exchange(ref _cacheInfoDirty, 0) == 0 && !changed) return;
+            if (changed)
+            {
+                _playlistKeys = scanned.Select(t => LyricsService.CacheKeyFor(t.Title, t.Artist))
+                    .ToHashSet(StringComparer.Ordinal);
+                _countedPlaylist = scanned;
+            }
+            var (total, matched) = _lyricsService.CacheCounts(_playlistKeys);
+            int count = _playlistKeys.Count;
+            PlaylistCacheInfoText.Text = count == 0
+                ? $"本地缓存 {total} 首。扫描歌单后可查看缓存进度。"
+                : $"本地缓存 {total} 首 · 当前歌单已缓存 {matched}/{count} 首（{matched * 100 / count}%）";
+        }
+        catch (Exception ex)
+        {
+            Interlocked.Exchange(ref _cacheInfoDirty, 1);
+            CrashLog.Write(ex, "Playlist:Info");
+            PlaylistCacheInfoText.Text = "统计失败：" + ex.Message;
+        }
+    }
+
+    private async void PlaylistScan_Click(object sender, RoutedEventArgs e)
+    {
+        SetPlaylistBusy(true);
+        PlaylistStatusText.Text = "正在扫描歌单……";
+        try
+        {
+            IReadOnlyList<PlaylistTrack> tracks = await _playlistCache.ScanAsync(PlaylistInputBox.Text);
+            PlaylistStatusText.Text = tracks.Count == 0
+                ? "未解析到歌曲，当前清单未更改。请粘贴歌单链接，或每行一首「歌名 - 艺人」。"
+                : $"已扫描 {tracks.Count} 首：{string.Join("、", tracks.Take(5).Select(track => track.Title))}"
+                  + (tracks.Count > 5 ? " …" : string.Empty)
+                  + (tracks.Count >= 200
+                      ? "\n提示：Apple Music 页面通常只暴露已加载的曲目（约 300 首上限）。更大的歌单可以分几段链接一起粘贴，或直接贴文字清单，会合并去重。"
+                      : string.Empty);
+        }
+        catch (Exception ex)
+        {
+            CrashLog.Write(ex, "Playlist:Scan");
+            PlaylistStatusText.Text = "扫描失败：" + ex.Message;
+        }
+        finally
+        {
+            SetPlaylistBusy(false);
+        }
+    }
+
+    private async void PlaylistDownload_Click(object sender, RoutedEventArgs e)
+    {
+        IReadOnlyList<PlaylistTrack> tracks = _playlistCache.LastScanned;
+        if (tracks.Count == 0)
+        {
+            PlaylistStatusText.Text = "请先扫描歌单。";
+            return;
+        }
+
+        SetPlaylistBusy(true);
+        var progress = new Progress<string>(text => PlaylistStatusText.Text = "正在查询：" + text);
+        try
+        {
+            (int cached, int failed) = await _playlistCache.DownloadAsync(tracks, progress, CancellationToken.None);
+            PlaylistStatusText.Text = $"完成：已缓存 {cached} 首，失败 {failed} 首（失败的歌可在下次重试）。";
+        }
+        catch (Exception ex)
+        {
+            CrashLog.Write(ex, "Playlist:DownloadAll");
+            PlaylistStatusText.Text = "下载失败：" + ex.Message;
+        }
+        finally
+        {
+            SetPlaylistBusy(false);
+        }
+    }
+
+    private void PlaylistPrune_Click(object sender, RoutedEventArgs e)
+    {
+        IReadOnlyList<PlaylistTrack> tracks = _playlistCache.LastScanned;
+        if (tracks.Count == 0)
+        {
+            PlaylistStatusText.Text = "请先扫描歌单，再清理歌单外的缓存。";
+            return;
+        }
+
+        try
+        {
+            int removed = _playlistCache.Prune(tracks);
+            PlaylistStatusText.Text = $"已清理 {removed} 首不在歌单内的缓存；歌单内的 {Math.Min(tracks.Count, _lyricsService.GetCachedKeys().Count)} 首保留。";
+        }
+        catch (Exception ex)
+        {
+            CrashLog.Write(ex, "Playlist:Prune");
+            PlaylistStatusText.Text = "清理失败：" + ex.Message;
+        }
+    }
+
+    private static bool TryParseSpacing(string text, out int value) =>
+        int.TryParse(text.Replace('−', '-').Replace('－', '-'), NumberStyles.Integer, CultureInfo.InvariantCulture, out value);
+
+    // Commit valid input as it arrives. Format only the field that lost focus.
+    private void LyricsNumberBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_isLoadingSettings || sender is not TextBox box) return;
+        switch (box.Name)
+        {
+            case nameof(LyricsFontSizeBox) when TryParseFiniteNumber(box.Text, out double size):
+                _input.LyricsFontSize = Math.Round(Math.Clamp(size, 10, 120), 2);
+                break;
+            case nameof(LyricsTranslationFontSizeBox) when TryParseFiniteNumber(box.Text, out double translation):
+                _input.LyricsTranslationFontSize = Math.Round(OverlaySettings.NormalizeTranslationSize(translation), 2);
+                break;
+            case nameof(SidePaddingBox) when TryParseSpacing(box.Text, out int padding):
+                _input.LyricsSidePadding = padding;
+                break;
+            case nameof(ColumnGapBox) when TryParseSpacing(box.Text, out int gap):
+                _input.LyricsColumnGap = gap;
+                break;
+            case nameof(LyricsOffsetBox) when int.TryParse(box.Text, out int offset):
+                _input.LyricsOffsetMilliseconds = Math.Clamp(offset, -5000, 5000);
+                break;
+            default: return;
+        }
+        CommitSettings(lyrics: true);
+    }
+
+    private void LyricsNumberBox_LostFocus(object sender, RoutedEventArgs e)
+    {
+        if (_isLoadingSettings || sender is not TextBox box) return;
+        box.Text = box.Name switch
+        {
+            nameof(LyricsFontSizeBox) => _settings.LyricsFontSize.ToString("0.##"),
+            nameof(LyricsTranslationFontSizeBox) => _settings.LyricsTranslationFontSize.ToString("0.##"),
+            nameof(SidePaddingBox) => _settings.LyricsSidePadding.ToString(),
+            nameof(ColumnGapBox) => _settings.LyricsColumnGap.ToString(),
+            nameof(LyricsOffsetBox) => _settings.LyricsOffsetMilliseconds.ToString(),
+            _ => box.Text
+        };
+    }
+
+    private void OpenPalette(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { DataContext: Views.LyricColor target }) return;
+        void Save(double opacity)
+        {
+            target.Store(_input);
+            _input.LyricsOpacity = opacity;
+            CommitSettings();
+        }
+        new Views.ColorPickerWindow(target, _settings, Save) { Owner = this }.ShowDialog();
+    }
+
+    private void StartEyedropper(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { DataContext: Views.LyricColor target } || !CaptureMouse()) return;
+        _sampling = target;
+        Mouse.OverrideCursor = Cursors.Cross;
+        StatusText = $"为{target.Label}取色。单击屏幕选择颜色，按 Esc 或右键取消。";
+    }
+
+    protected override void OnPreviewKeyDown(KeyEventArgs e)
+    {
+        if (_sampling != null && e.Key == Key.Escape)
+        {
+            ReleaseMouseCapture();
+            e.Handled = true;
+        }
+        base.OnPreviewKeyDown(e);
+    }
+
+    protected override void OnLostMouseCapture(MouseEventArgs e)
+    {
+        if (_sampling != null && !IsMouseCaptured)
+        {
+            _sampling = null;
+            Mouse.OverrideCursor = null;
+            StatusText = "已取消取色。";
+        }
+        base.OnLostMouseCapture(e);
     }
 
     private static bool TryParseFiniteNumber(string text, out double value)
@@ -916,306 +1187,146 @@ public partial class MainWindow : Window, IHotkeySnapshotRegistrar, INotifyPrope
         return false;
     }
 
-    private static double ParseFiniteNumber(string text, double fallback, double minimum, double maximum) =>
-        TryParseFiniteNumber(text, out double value)
-            ? Math.Clamp(value, minimum, maximum)
-            : Math.Clamp(fallback, minimum, maximum);
-
-    private static string NormalizeColorOrKeep(string text, string previous) =>
-        LyricStyle.TryParseColor(text, out _) ? LyricStyle.Normalize(text) : previous;
-
-    private sealed class Win32WindowHandle : Forms.IWin32Window
-    {
-        public Win32WindowHandle(IntPtr handle) => Handle = handle;
-        public IntPtr Handle { get; }
-    }
-
     private void LyricsSettings_Changed(object sender, RoutedEventArgs e)
     {
         if (_isLoadingSettings) return;
-
-        _draftSettings.LyricsFontSize = TryParseFiniteNumber(LyricsFontSizeBox.Text, out double size)
-            ? Math.Clamp(size, 10, 120) : _draftSettings.LyricsFontSize;
-        _draftSettings.LyricsTranslationFontSize = TryParseFiniteNumber(LyricsTranslationFontSizeBox.Text, out double translationSize)
-            ? Math.Clamp(translationSize, 8, 96) : _draftSettings.LyricsTranslationFontSize;
-        _draftSettings.LyricsAlignment = LyricsAlignmentBox.SelectedValue?.ToString() ?? "Center";
-        _draftSettings.LyricsOrientation = LyricsOrientationBox.SelectedValue?.ToString() ?? "Horizontal";
-        _draftSettings.LyricsVerticalAlignment = LyricsVerticalAlignmentBox.SelectedValue?.ToString() ?? "Center";
-        _draftSettings.LyricsVerticalAnchor = LyricsVerticalAnchorBox.SelectedValue?.ToString() ?? "Center";
-        _draftSettings.LyricsWordVerticalLayout = LyricsWordVerticalLayoutBox.SelectedValue?.ToString() ?? "RightStacked";
-        _draftSettings.LyricsNonWordVerticalLayout = LyricsNonWordVerticalLayoutBox.SelectedValue?.ToString() ?? "Diagonal";
-        _draftSettings.LyricsNextLineMode = LyricsNextLineModeBox.SelectedValue?.ToString() ?? "NextLine";
-        _draftSettings.LyricsVerticalTranslationLayout = LyricsVerticalTranslationLayoutBox.SelectedValue?.ToString() ?? "BottomSmall";
-        _draftSettings.LyricsTranslationEnabled = LyricsTranslationCheckBox.IsChecked == true;
-        _draftSettings.LyricsHorizontalTranslationLayout = LyricsHorizontalTranslationLayoutBox.SelectedValue?.ToString() ?? "BottomRightSmall";
-        if (int.TryParse(LyricsOffsetBox.Text, out int offset)) _draftSettings.LyricsOffsetMilliseconds = Math.Clamp(offset, -5000, 5000);
-        UpdateVerticalControlsEnabled();
-        _draftSettings.LyricsBackgroundEnabled = LyricsBackgroundCheckBox.IsChecked == true;
-        if (TryParseFiniteNumber(LyricsFontSizeBox.Text, out _)) LyricsFontSizeBox.Text = _draftSettings.LyricsFontSize.ToString("0.##", CultureInfo.CurrentCulture);
-        if (TryParseFiniteNumber(LyricsTranslationFontSizeBox.Text, out _)) LyricsTranslationFontSizeBox.Text = _draftSettings.LyricsTranslationFontSize.ToString("0.##", CultureInfo.CurrentCulture);
-        MarkDraftChanged();
-    }
-
-    private async Task<bool> RunMediaActionSafelyAsync(Func<Task> action, string label)
-    {
-        try { await action(); return true; }
-        catch (Exception ex)
+        // Ctrl-click can deselect the active segment. Keep one choice selected.
+        if (sender is ListBox { SelectedIndex: -1 } choices && e is SelectionChangedEventArgs { RemovedItems.Count: > 0 } change)
         {
-            CrashLog.Write(ex, $"MediaAction:{label}");
-            StatusText = $"{label}失败：{ex.Message}";
-            return false;
-        }
-    }
-
-    private async void CaptureQueuePosition_Click(object sender, RoutedEventArgs e)
-    {
-        await CaptureAppleMusicPositionAsync(true);
-    }
-
-    private async void CaptureSongPosition_Click(object sender, RoutedEventArgs e)
-    {
-        await CaptureAppleMusicPositionAsync(false);
-    }
-
-    private async Task CaptureAppleMusicPositionAsync(bool queueButton)
-    {
-        StatusText = "请在 Apple Music 中单击要捕获的位置；这次点击会被拦截，不会操作界面。";
-        try
-        {
-            using var capture = new MousePositionCaptureService();
-            var position = await capture.Result;
-            if (queueButton)
-            {
-                _draftSettings.RecoveryQueueXPercent = position.x;
-                _draftSettings.RecoveryQueueYPercent = position.y;
-                RecoveryQueueXBox.Text = position.x.ToString();
-                RecoveryQueueYBox.Text = position.y.ToString();
-            }
-            else
-            {
-                _draftSettings.RecoverySongXPercent = position.x;
-                _draftSettings.RecoverySongYPercent = position.y;
-                RecoverySongXBox.Text = position.x.ToString();
-                RecoverySongYBox.Text = position.y.ToString();
-            }
-            MarkDraftChanged();
-            StatusText = $"位置已捕获：X={position.x}%，Y={position.y}%。点击“应用”后生效。";
-        }
-        catch (Exception ex)
-        {
-            StatusText = $"捕获位置失败：{ex.Message}";
-            MessageBox.Show(this, ex.Message, "捕获鼠标位置失败", MessageBoxButton.OK, MessageBoxImage.Warning);
-        }
-    }
-
-
-    private void RecoveryMethod_Changed(object sender, SelectionChangedEventArgs e)
-    {
-        if (!IsInitialized || RecoveryQueueMethodBox.SelectedValue is null || RecoverySongMethodBox.SelectedValue is null) return;
-        if (_isLoadingSettings) return;
-        _draftSettings.RecoveryQueueMethod = RecoveryQueueMethodBox.SelectedValue.ToString() ?? "Keyboard";
-        _draftSettings.RecoverySongMethod = RecoverySongMethodBox.SelectedValue.ToString() ?? "Mouse";
-        MarkDraftChanged();
-    }
-
-    private void RecoveryWaitSeconds_LostFocus(object sender, RoutedEventArgs e)
-    {
-        if (_isLoadingSettings) return;
-        NormalizeRecoveryWaitSeconds(useDefaultOnInvalid: true);
-        MarkDraftChanged();
-    }
-
-    private void RecoveryCoordinates_LostFocus(object sender, RoutedEventArgs e)
-    {
-        if (_isLoadingSettings) return;
-        NormalizeRecoveryCoordinates(useDefaultsOnInvalid: true);
-        MarkDraftChanged();
-    }
-
-    private void NormalizeRecoveryWaitSeconds(bool useDefaultOnInvalid = false)
-    {
-        _draftSettings.RecoveryWaitSeconds = int.TryParse(RecoveryWaitSecondsBox.Text, out int seconds)
-            ? Math.Clamp(seconds, 0, 600) : useDefaultOnInvalid ? 2 : _draftSettings.RecoveryWaitSeconds;
-        RecoveryWaitSecondsBox.Text = _draftSettings.RecoveryWaitSeconds.ToString();
-    }
-
-    private void NormalizeRecoveryCoordinates(bool useDefaultsOnInvalid = false)
-    {
-        _draftSettings.RecoveryQueueXPercent = ReadPercent(RecoveryQueueXBox, useDefaultsOnInvalid ? 85 : _draftSettings.RecoveryQueueXPercent);
-        _draftSettings.RecoveryQueueYPercent = ReadPercent(RecoveryQueueYBox, useDefaultsOnInvalid ? 3 : _draftSettings.RecoveryQueueYPercent);
-        _draftSettings.RecoverySongXPercent = ReadPercent(RecoverySongXBox, useDefaultsOnInvalid ? 24 : _draftSettings.RecoverySongXPercent);
-        _draftSettings.RecoverySongYPercent = ReadPercent(RecoverySongYBox, useDefaultsOnInvalid ? 12 : _draftSettings.RecoverySongYPercent);
-        RecoveryQueueXBox.Text = _draftSettings.RecoveryQueueXPercent.ToString();
-        RecoveryQueueYBox.Text = _draftSettings.RecoveryQueueYPercent.ToString();
-        RecoverySongXBox.Text = _draftSettings.RecoverySongXPercent.ToString();
-        RecoverySongYBox.Text = _draftSettings.RecoverySongYPercent.ToString();
-    }
-
-    private static int ReadPercent(TextBox box, int fallback) =>
-        int.TryParse(box.Text, out int value) ? Math.Clamp(value, 0, 100) : fallback;
-
-    private void CancelStartupPlaybackRecovery_Click(object sender, RoutedEventArgs e)
-    {
-        if (_startupRecoveryCancellation is null || _startupRecoveryCancellation.IsCancellationRequested)
-        {
-            StatusText = "当前没有正在运行的后台开机播放检测。";
+            choices.SelectedItem = change.RemovedItems[0];
             return;
         }
 
-        _startupRecoveryCancellation.Cancel();
-        StatusText = "已请求停止后台开机播放检测。";
+        _input.LyricsAlignment = LyricsAlignmentBox.SelectedValue?.ToString() ?? "Center";
+        _input.LyricsOrientation = LyricsOrientationBox.SelectedValue?.ToString() ?? "Horizontal";
+        _input.LyricsVerticalAlignment = LyricsVerticalAlignmentBox.SelectedValue?.ToString() ?? "Center";
+        _input.LyricsVerticalAnchor = LyricsVerticalAnchorBox.SelectedValue?.ToString() ?? "Center";
+        _input.LyricsWordVerticalLayout = LyricsWordVerticalLayoutBox.SelectedValue?.ToString() ?? "RightStacked";
+        _input.LyricsNonWordVerticalLayout = LyricsNonWordVerticalLayoutBox.SelectedValue?.ToString() ?? "Diagonal";
+        _input.LyricsNextLineMode = LyricsNextLineModeBox.SelectedValue?.ToString() ?? "NextLine";
+        _input.LyricsVerticalTranslationLayout = LyricsVerticalTranslationLayoutBox.SelectedValue?.ToString() ?? "BottomSmall";
+        _input.LyricsTranslationEnabled = LyricsTranslationCheckBox.IsChecked == true;
+        _input.LyricsBackgroundEnabled = LyricsBackgroundCheckBox.IsChecked == true;
+        _input.LyricsHorizontalTranslationLayout = LyricsHorizontalTranslationLayoutBox.SelectedValue?.ToString() ?? "BottomRightSmall";
+        UpdateLyricsOptions();
+        CommitSettings(lyrics: true);
     }
 
-    private async void TestStartupPlaybackRecovery_Click(object sender, RoutedEventArgs e)
-    {
-        RecoveryCoordinates_LostFocus(RecoveryQueueXBox, new RoutedEventArgs());
-        StatusText = "正在手动测试开机自动播放流程……请勿操作鼠标。";
-        try
-        {
-            await _startupPlaybackRecoveryService.RunOnceAsync(
-                _settings.RecoveryQueueXPercent, _settings.RecoveryQueueYPercent,
-                _settings.RecoverySongXPercent, _settings.RecoverySongYPercent,
-                _settings.RecoveryQueueMethod, _settings.RecoverySongMethod, _settings.RecoveryWaitSeconds);
-            StatusText = "测试流程已执行一次。请检查 Apple Music 是否打开队列并开始播放第一首歌曲。";
-        }
-        catch (Exception ex)
-        {
-            StatusText = $"测试失败：{ex.Message}";
-            MessageBox.Show(this, ex.Message, "开机自动播放测试失败", MessageBoxButton.OK, MessageBoxImage.Warning);
-        }
-    }
+    private async void TestStartupPlaybackRecovery_Click(object sender, RoutedEventArgs e) =>
+        await RunRecoveryAsync(manual: true);
 
-    private async Task RunStartupPlaybackRecoveryAsync(CancellationToken cancellationToken)
+    private async Task RunRecoveryAsync(bool manual)
     {
+        if (_recoveryCancellation is not null) return;
+
+        using var cancellation = new CancellationTokenSource();
+        _recoveryCancellation = cancellation;
+        CheckPlaybackButton.IsEnabled = false;
+        if (manual) StatusText = "正在检查 Apple Music 播放队列……";
+        else if (string.IsNullOrEmpty(_hotkeyRegistrationWarning) && string.IsNullOrEmpty(_startupRegistrationWarning))
+            StatusText = "正在等待 Apple Music 加载播放队列……";
         try
         {
-            await _startupPlaybackRecoveryService.RunAsync(_settings.RecoveryQueueXPercent, _settings.RecoveryQueueYPercent, _settings.RecoverySongXPercent, _settings.RecoverySongYPercent, _settings.RecoveryQueueMethod, _settings.RecoverySongMethod, _settings.RecoveryWaitSeconds, cancellationToken);
-            if (!cancellationToken.IsCancellationRequested && !Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished)
-                Dispatcher.BeginInvoke(() => StatusText = "已执行开机恢复播放操作；请确认歌曲和队列是否正确。 ");
+<<<<<<< HEAD
+            var result = await _startupPlaybackRecoveryService.RunAsync(() => _settings.AllowQueueFallback, manual,
+                cancellation.Token, _settings.QueueTimeoutSeconds);
+=======
+            var result = await _startupPlaybackRecoveryService.RunAsync(() => _settings.AllowQueueFallback, manual, cancellation.Token);
+>>>>>>> b12747fc4eccc9173fd3dd27a8de2bd6e093f497
+            StatusText = result switch
+            {
+                StartupResult.Resumed => "已在后台继续播放 Apple Music。",
+                StartupResult.QueueStarted => "已从待播清单第一首开始播放。",
+                _ => "Apple Music 正在播放，已跳过。"
+            };
         }
-        catch (OperationCanceledException) { }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        {
+            StatusText = "已停止自动播放检测。";
+        }
         catch (Exception ex)
         {
             CrashLog.Write(ex, "StartupPlaybackRecovery");
-            if (!Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished)
-                Dispatcher.BeginInvoke(() => StatusText = $"开机恢复播放操作失败：{ex.Message}");
+            StatusText = $"自动播放失败：{ex.Message}";
+            if (manual && !_isExiting) MessageBox.Show(this, ex.Message, "自动播放检查失败", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        finally
+        {
+            _recoveryCancellation = null;
+            CheckPlaybackButton.IsEnabled = true;
+            if (cancellation.IsCancellationRequested && !_isExiting && _settings.StartupPlaybackRecovery)
+                _ = RunRecoveryAsync(manual: false);
         }
     }
 
-    private void ApplySettings_Click(object sender, RoutedEventArgs e)
+    private void CommitSettings(bool lyrics = false, AppAction? hotkey = null)
     {
-        if (_capturingBox != null)
-        {
-            StatusText = "请先完成或取消快捷键录入，再应用设置。";
-            return;
-        }
+        if (_isLoadingSettings || _isExiting) return;
+
+        // The overlay owns these values and can save new bounds between two edits.
+        _input.LyricsWindowLeft = _settings.LyricsWindowLeft;
+        _input.LyricsWindowTop = _settings.LyricsWindowTop;
+        _input.LyricsWindowWidth = _settings.LyricsWindowWidth;
+        _input.LyricsWindowHeight = _settings.LyricsWindowHeight;
+        if (_input == _settings && hotkey is null) return;
+
+        var previous = _settings;
+        bool startupChanged = previous.StartWithWindows != _input.StartWithWindows;
+        string? startupInfo = null;
+        bool registered = false;
         try
         {
-            NormalizeLyricsInputs();
-            OverlaySettings previouslyApplied = CloneSettings(_settings);
-            CopySettings(_draftSettings, _settings);
-            if (!RegisterHotkeys())
+            if (hotkey.HasValue && !RegisterHotkeys(_input, hotkey))
+                throw new InvalidOperationException("快捷键注册失败，请换一个组合键。");
+            if (startupChanged)
             {
-                // Keep the last applied settings intact if the hotkey service cannot be reset.
-                // The edited draft remains in the UI so the user can retry without losing work.
-                CopySettings(previouslyApplied, _settings);
-                StatusText = string.IsNullOrWhiteSpace(_hotkeyRegistrationWarning)
-                    ? "快捷键无法重新注册，设置尚未应用。"
-                    : _hotkeyRegistrationWarning;
-                return;
+                registered = StartupService.TrySetEnabled(_input.StartWithWindows, out startupInfo);
+                if (!registered) throw new InvalidOperationException(startupInfo);
             }
-            // Persist the settings first: the startup registration below is best-effort and
-            // must not be able to fail an otherwise valid apply (the Run key can be locked
-            // down by policy or security software).
-            _settingsService.Save(_settings);
-            bool startupOk = StartupService.TrySetEnabled(_settings.StartWithWindows, out string? startupError);
-            _draftSettings = CloneSettings(_settings);
-            _appliedSnapshot = SerializeSettings(_draftSettings);
-            _lyricsWindow?.Close();
-            _lyricsWindow = null;
-            if (_settings.LyricsEnabled && _startupInitialized) ShowLyricsWindow();
-            if (_settings.StartupPlaybackRecovery &&
-                (_startupRecoveryCancellation is null || _startupRecoveryCancellation.IsCancellationRequested))
-            {
-                _startupRecoveryCancellation?.Dispose();
-                _startupRecoveryCancellation = new CancellationTokenSource();
-                _ = RunStartupPlaybackRecoveryAsync(_startupRecoveryCancellation.Token);
-            }
-            else if (!_settings.StartupPlaybackRecovery)
-            {
-                _startupRecoveryCancellation?.Cancel();
-            }
-            ApplyButton.IsEnabled = false;
-            string applyStatus = startupOk
-                ? "设置已应用并保存。"
-                : $"设置已应用并保存；开机启动未能写入注册表（{startupError}），其余设置已生效。";
-            StatusText = string.IsNullOrWhiteSpace(_hotkeyRegistrationWarning)
-                ? applyStatus
-                : applyStatus + Environment.NewLine + _hotkeyRegistrationWarning;
+            _settingsService.Save(_input);
         }
         catch (Exception ex)
         {
-            CrashLog.Write(ex, "ApplySettings");
-            StatusText = $"应用设置失败：{ex.Message}";
-            MessageBox.Show(this, ex.Message, "应用设置失败", MessageBoxButton.OK, MessageBoxImage.Warning);
+            CrashLog.Write(ex, "SaveSettings");
+            if (registered) StartupService.TrySetEnabled(previous.StartWithWindows, out _);
+            if (hotkey.HasValue) RegisterHotkeys(previous);
+            _isLoadingSettings = true;
+            try
+            {
+                _input = previous with { };
+                LoadSettingsToUi();
+            }
+            finally { _isLoadingSettings = false; }
+            StatusText = $"设置未保存：{ex.Message}";
+            return;
         }
-    }
 
-    private void MarkDraftChanged()
-    {
-        if (_isLoadingSettings || _discardingChanges) return;
-        ApplyButton.IsEnabled = !string.Equals(SerializeSettings(_draftSettings), _appliedSnapshot, StringComparison.Ordinal);
-        StatusText = ApplyButton.IsEnabled ? "有未应用的更改。" : "设置与已应用内容一致。";
-    }
+        _settings = _input;
+        _input = _settings with { };
+        _lyricsWindow?.RefreshSettings(_settings, lyrics);
+        if (startupChanged) _startupRegistrationWarning = startupInfo ?? "";
+        if (!hotkey.HasValue) StatusText = startupInfo ?? "设置已自动保存。";
+        else if (_hotkeyRegistrationWarning.Length > 0) StatusText = _hotkeyRegistrationWarning;
 
-    private static OverlaySettings CloneSettings(OverlaySettings source) =>
-        System.Text.Json.JsonSerializer.Deserialize<OverlaySettings>(System.Text.Json.JsonSerializer.Serialize(source)) ?? new OverlaySettings();
-
-    private static string SerializeSettings(OverlaySettings settings) => System.Text.Json.JsonSerializer.Serialize(settings);
-
-    private static void CopySettings(OverlaySettings source, OverlaySettings destination)
-    {
-        foreach (var property in typeof(OverlaySettings).GetProperties().Where(p => p.CanRead && p.CanWrite))
-            property.SetValue(destination, property.GetValue(source));
-    }
-
-    private string GetDraftSettingValue(string tag) => KeyboardHotkeyBindingManager.GetSettingValue(_draftSettings, ParseAction(tag));
-
-    private sealed class DraftHotkeyRegistrar : IHotkeySnapshotRegistrar
-    {
-        public static DraftHotkeyRegistrar Instance { get; } = new();
-        public bool TryRegisterSnapshot(IReadOnlyDictionary<AppAction, string> hotkeys, AppAction requiredAction) => true;
-    }
-
-    private void ResetDraftSettings()
-    {
-        _discardingChanges = true;
-        _isLoadingSettings = true;
-        try
+        if (_settings.LyricsEnabled != previous.LyricsEnabled)
         {
-            _draftSettings = CloneSettings(_settings);
-            NormalizeDraftValues();
-            LoadSettingsToUi();
-            _appliedSnapshot = SerializeSettings(_draftSettings);
-            ApplyButton.IsEnabled = false;
+            if (!_settings.LyricsEnabled) _lyricsWindow?.Close();
+            else if (_startupInitialized) _ = StartLyricsAsync();
         }
-        finally { _discardingChanges = false; _isLoadingSettings = false; }
+
+        if (_settings.StartupPlaybackRecovery != previous.StartupPlaybackRecovery)
+        {
+            if (_settings.StartupPlaybackRecovery) _ = RunRecoveryAsync(manual: false);
+            else _recoveryCancellation?.Cancel();
+        }
     }
+
+    private string GetSettingValue(string tag) => KeyboardHotkeyBindingManager.GetSettingValue(_input, ParseAction(tag));
 
     private void Window_Closing(object? sender, CancelEventArgs e)
     {
         if (_isExiting) return;
-        if (!string.Equals(SerializeSettings(_draftSettings), _appliedSnapshot, StringComparison.Ordinal))
-        {
-            var choice = MessageBox.Show(this, "存在尚未应用的更改。\n\n是：应用并继续关闭\n否：放弃更改并继续关闭\n取消：返回设置窗口", "未应用的更改", MessageBoxButton.YesNoCancel, MessageBoxImage.Warning);
-            if (choice == MessageBoxResult.Cancel) { e.Cancel = true; return; }
-            if (choice == MessageBoxResult.Yes)
-            {
-                ApplySettings_Click(this, new RoutedEventArgs());
-                if (!string.Equals(SerializeSettings(_draftSettings), _appliedSnapshot, StringComparison.Ordinal)) { e.Cancel = true; return; }
-            }
-            else ResetDraftSettings();
-        }
+        if (_capturingBox is not null) EndHotkeyCapture();
         if (_settings.CloseToTray && _trayIconService.IsIconAvailable)
         {
             e.Cancel = true;
@@ -1238,7 +1349,8 @@ public partial class MainWindow : Window, IHotkeySnapshotRegistrar, INotifyPrope
 
     private void TitleBar_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
-        if (e.ButtonState == MouseButtonState.Pressed) DragMove();
+        if (e.ClickCount == 2) Maximize_Click(sender, e);
+        else if (e.ButtonState == MouseButtonState.Pressed) DragMove();
     }
 
     private void Minimize_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
@@ -1246,12 +1358,17 @@ public partial class MainWindow : Window, IHotkeySnapshotRegistrar, INotifyPrope
     private void Maximize_Click(object sender, RoutedEventArgs e)
     {
         WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
-        UpdateMaximizeButtonGlyph();
     }
 
     private void Close_Click(object sender, RoutedEventArgs e) => Close();
 
-    private void UpdateMaximizeButtonGlyph() => MaximizeButton.Content = WindowState == WindowState.Maximized ? "\uE923" : "\uE922";
+    private void UpdateMaximizeButtonGlyph()
+    {
+        bool maximized = WindowState == WindowState.Maximized;
+        MaximizeButton.Content = maximized ? "\uE923" : "\uE922";
+        MaximizeButton.ToolTip = maximized ? "还原" : "最大化";
+        WindowFrame.CornerRadius = new CornerRadius(maximized ? 0 : 16);
+    }
 
     public void ShowSettings()
     {
@@ -1259,6 +1376,7 @@ public partial class MainWindow : Window, IHotkeySnapshotRegistrar, INotifyPrope
         // window that has already been closed throws "关闭窗口后，无法设置可见性…", which used to
         // surface as an "运行异常" dialog on exit. A closed window is gone from Application.Windows.
         if (_isExiting || Application.Current is null || !Application.Current.Windows.Cast<Window>().Contains(this)) return;
+        if (!IsVisible || WindowState == WindowState.Minimized) MainNavigationTabs.SelectedIndex = 0;
         Show();
         WindowState = WindowState.Normal;
         Activate();
@@ -1268,11 +1386,15 @@ public partial class MainWindow : Window, IHotkeySnapshotRegistrar, INotifyPrope
     {
         if (_isExiting) return;
         _isExiting = true;
-        try { _startupRecoveryCancellation?.Cancel(); } catch (ObjectDisposedException) { }
-        _startupRecoveryCancellation?.Dispose();
+        _recoveryCancellation?.Cancel();
+<<<<<<< HEAD
+        _playlistScanCancellation?.Cancel();
+=======
+>>>>>>> b12747fc4eccc9173fd3dd27a8de2bd6e093f497
         _hotkeyService.Dispose();
-        _volumeService.Dispose();
+        _controls.Dispose();
         _lyricsWindow?.Close();
+        if (_lyrics.IsValueCreated) _lyrics.Value.FlushCache();
         _trayIconService.Dispose();
         Application.Current.Shutdown();
     }
@@ -1305,6 +1427,7 @@ public partial class MainWindow : Window, IHotkeySnapshotRegistrar, INotifyPrope
 
     private static string FormatKey(Key key) => key switch
     {
+        >= Key.D0 and <= Key.D9 => ((int)key - (int)Key.D0).ToString(CultureInfo.InvariantCulture),
         Key.Space => "Space",
         Key.Left => "Left",
         Key.Right => "Right",
@@ -1318,7 +1441,6 @@ public partial class MainWindow : Window, IHotkeySnapshotRegistrar, INotifyPrope
         Key.End => "End",
         Key.Insert => "Insert",
         Key.Delete => "Delete",
-        _ when key >= Key.F1 && key <= Key.F24 => key.ToString(),
         _ => key.ToString()
     };
 

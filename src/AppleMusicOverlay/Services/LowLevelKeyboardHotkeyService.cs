@@ -23,6 +23,7 @@ internal sealed class LowLevelKeyboardHotkeyService : IDisposable
     private const uint ModShift = 0x0004;
     private const uint ModWin = 0x0008;
 
+    private readonly Thread _thread;
     private readonly Dispatcher _dispatcher;
     private readonly Dictionary<AppAction, HotkeyDefinition> _hotkeys = new();
     private readonly HashSet<uint> _suppressedKeys = new();
@@ -32,14 +33,23 @@ internal sealed class LowLevelKeyboardHotkeyService : IDisposable
 
     public event EventHandler<AppAction>? ActionRequested;
 
-    public LowLevelKeyboardHotkeyService(Dispatcher dispatcher)
+    public LowLevelKeyboardHotkeyService()
     {
-        _dispatcher = dispatcher;
+        var ready = new TaskCompletionSource<Dispatcher>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _thread = new Thread(() =>
+        {
+            ready.SetResult(Dispatcher.CurrentDispatcher);
+            Dispatcher.Run();
+        }) { IsBackground = true, Name = "MusicFloat volume keys", Priority = ThreadPriority.AboveNormal };
+        _thread.SetApartmentState(ApartmentState.STA);
+        _thread.Start();
+        _dispatcher = ready.Task.GetAwaiter().GetResult();
         _hookProc = HookCallback;
     }
 
     public bool Register(AppAction action, string text)
     {
+        if (!_dispatcher.CheckAccess()) return _dispatcher.Invoke(() => Register(action, text));
         if (_disposed || !HotkeyParser.TryParse(text, out HotkeyDefinition hotkey))
             return false;
 
@@ -59,6 +69,7 @@ internal sealed class LowLevelKeyboardHotkeyService : IDisposable
 
     public void Clear()
     {
+        if (!_dispatcher.CheckAccess()) { _dispatcher.Invoke(Clear); return; }
         _hotkeys.Clear();
         _suppressedKeys.Clear();
         if (_hook != IntPtr.Zero)
@@ -73,6 +84,8 @@ internal sealed class LowLevelKeyboardHotkeyService : IDisposable
         if (_disposed) return;
         Clear();
         _disposed = true;
+        _dispatcher.InvokeShutdown();
+        if (!_dispatcher.CheckAccess()) _thread.Join(TimeSpan.FromSeconds(2));
     }
 
     private IntPtr HookCallback(int code, IntPtr wParam, IntPtr lParam)
@@ -97,15 +110,15 @@ internal sealed class LowLevelKeyboardHotkeyService : IDisposable
 
                 if (isDown)
                 {
-                    uint modifiers = GetCurrentModifiers();
+                    uint? modifiers = null;
                     foreach (var pair in _hotkeys)
                     {
-                        if (pair.Value.VirtualKey != key || pair.Value.Modifiers != modifiers)
+                        if (pair.Value.VirtualKey != key || pair.Value.Modifiers != (modifiers ??= GetCurrentModifiers()))
                             continue;
 
                         _suppressedKeys.Add(key);
                         AppAction action = pair.Key;
-                        _dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() => ActionRequested?.Invoke(this, action)));
+                        ActionRequested?.Invoke(this, action);
                         return (IntPtr)1;
                     }
                 }
@@ -159,3 +172,5 @@ internal sealed class LowLevelKeyboardHotkeyService : IDisposable
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern IntPtr GetModuleHandle(string? moduleName);
 }
+
+

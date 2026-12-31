@@ -1,0 +1,69 @@
+<Window x:Class="AppleMusicOverlay.Views.SuppressedLyricsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="无需歌词的歌曲" Width="590" Height="456" MinWidth="440" MinHeight="310"
+        WindowStartupLocation="CenterOwner" WindowStyle="None" ShowInTaskbar="False"
+        Background="Transparent" AllowsTransparency="True" FontFamily="Segoe UI Variable Display, Segoe UI"
+        Foreground="{StaticResource TextPrimaryBrush}" UseLayoutRounding="True">
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="0" ResizeBorderThickness="6" GlassFrameThickness="0" UseAeroCaptionButtons="False"/>
+    </WindowChrome.WindowChrome>
+    <Border Background="{StaticResource WindowBackgroundBrush}" CornerRadius="16" BorderThickness="1"
+            BorderBrush="{StaticResource BorderSubtleBrush}" Padding="20,16,20,18">
+        <DockPanel>
+            <StackPanel DockPanel.Dock="Top">
+                <DockPanel Background="Transparent" MouseLeftButtonDown="MoveWindow">
+                    <Button DockPanel.Dock="Right" Style="{StaticResource CloseButtonStyle}" IsCancel="True"/>
+                    <TextBlock Text="无需歌词的歌曲" Style="{StaticResource PageTitleStyle}" FontSize="20"/>
+                </DockPanel>
+                <TextBlock Text="点击「恢复」可重新启用这首歌已排除的歌词来源。"
+                           Style="{StaticResource BodyTextStyle}" Margin="0,5,0,12"/>
+            </StackPanel>
+            <Grid DockPanel.Dock="Bottom" Margin="0,14,0,0">
+                <TextBlock x:Name="CountText" Style="{StaticResource BodyTextStyle}" VerticalAlignment="Center"/>
+                <Button x:Name="RestoreAll" Content="全部恢复" Style="{StaticResource PrimaryButtonStyle}"
+                        HorizontalAlignment="Right" Click="RestoreAll_Click"/>
+            </Grid>
+            <Grid>
+                <ListBox x:Name="Tracks" BorderThickness="0" Background="Transparent" Padding="0"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.CanContentScroll="True"
+                         VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Pixel">
+                    <ListBox.ItemContainerStyle>
+                        <Style TargetType="ListBoxItem">
+                            <Setter Property="Focusable" Value="False"/>
+                            <Setter Property="Template">
+                                <Setter.Value>
+                                    <ControlTemplate TargetType="ListBoxItem">
+                                        <Border Style="{StaticResource CardStyle}" Padding="14,9" Margin="0,0,6,6">
+                                            <ContentPresenter/>
+                                        </Border>
+                                    </ControlTemplate>
+                                </Setter.Value>
+                            </Setter>
+                        </Style>
+                    </ListBox.ItemContainerStyle>
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <DockPanel>
+                                <Button DockPanel.Dock="Right" Content="恢复" Tag="{Binding Key}" Style="{StaticResource SecondaryButtonStyle}"
+                                        Height="32" Click="Restore_Click"/>
+                                <StackPanel Margin="0,0,12,0">
+                                    <TextBlock Text="{Binding Name}" Style="{StaticResource ValueTextStyle}" TextWrapping="Wrap"/>
+                                    <TextBlock Text="{Binding Detail}" Style="{StaticResource CaptionTextStyle}" Margin="0,4,0,0"/>
+                                </StackPanel>
+                            </DockPanel>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+                <Border x:Name="Empty" Style="{StaticResource CardStyle}">
+                    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <Path Data="M2,6 H26 M2,14 H18 M2,22 H12 M18,22 L22,26 L31,16"
+                              Stroke="{StaticResource AccentBrush}" StrokeThickness="2" StrokeLineJoin="Round"
+                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" HorizontalAlignment="Center"/>
+                        <TextBlock Text="暂无标记的歌曲" Style="{StaticResource BodyTextStyle}" Margin="0,14,0,0"/>
+                    </StackPanel>
+                </Border>
+            </Grid>
+        </DockPanel>
+    </Border>
+</Window>

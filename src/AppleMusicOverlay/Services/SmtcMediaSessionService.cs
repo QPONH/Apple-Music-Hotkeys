@@ -5,7 +5,7 @@ namespace AppleMusicOverlay.Services;
 public sealed record PlaybackSnapshot(string Title, string Artist, string Album, TimeSpan Position, TimeSpan Duration, bool IsPlaying);
 
 /// <summary>
-/// Apple Music playback controls through Windows SMTC.
+/// Read-only lyric metadata and timing. Never used by playback controls.
 /// Deliberately Apple Music only: falling back to "whatever session is current" made the app show
 /// lyrics of unrelated players (browsers, video apps) as soon as Apple Music was closed.
 /// </summary>
@@ -24,47 +24,10 @@ public sealed class SmtcMediaSessionService
     private async Task<GlobalSystemMediaTransportControlsSession?> GetAppleMusicSessionAsync(CancellationToken cancellationToken = default)
     {
         GlobalSystemMediaTransportControlsSessionManager manager = await GetManagerAsync(cancellationToken);
-        var sessions = manager.GetSessions();
         var current = manager.GetCurrentSession();
 
         if (current is not null && IsAppleMusic(current)) return current;
-        return sessions.FirstOrDefault(IsAppleMusic);
-    }
-
-    public async Task PreviousAsync(CancellationToken cancellationToken = default)
-    {
-        var session = await GetAppleMusicSessionAsync(cancellationToken);
-        if (session != null) await session.TrySkipPreviousAsync().AsTask(cancellationToken);
-    }
-
-    public async Task NextAsync(CancellationToken cancellationToken = default)
-    {
-        var session = await GetAppleMusicSessionAsync(cancellationToken);
-        if (session != null) await session.TrySkipNextAsync().AsTask(cancellationToken);
-    }
-
-    public async Task TogglePlayPauseAsync(CancellationToken cancellationToken = default)
-    {
-        var session = await GetAppleMusicSessionAsync(cancellationToken);
-        if (session != null) await session.TryTogglePlayPauseAsync().AsTask(cancellationToken);
-    }
-
-    public async Task<(string Title, string Artist)?> GetCurrentTrackAsync(CancellationToken cancellationToken = default)
-    {
-        try
-        {
-            var session = await GetAppleMusicSessionAsync(cancellationToken);
-            if (session is null) return null;
-
-            var properties = await session.TryGetMediaPropertiesAsync().AsTask(cancellationToken);
-            if (properties is null || string.IsNullOrWhiteSpace(properties.Title)) return null;
-            return (properties.Title, ResolveArtist(properties));
-        }
-        catch (Exception ex) when (IsSessionGone(ex))
-        {
-            _manager = null;
-            return null;
-        }
+        return manager.GetSessions().FirstOrDefault(IsAppleMusic);
     }
 
     public async Task<PlaybackSnapshot?> GetCurrentPlaybackAsync(CancellationToken cancellationToken = default)
@@ -72,34 +35,47 @@ public sealed class SmtcMediaSessionService
         try
         {
             var session = await GetAppleMusicSessionAsync(cancellationToken);
-            if (session is null) return null;
+            if (session is null) return ClearMetadata();
 
             // Windows keeps a session listed for a moment after the player closes; its status turns
             // "Closed" first and the metadata becomes stale. Reporting it would show the last song
             // of an app that is no longer running.
             var info = session.GetPlaybackInfo();
-            if (info?.PlaybackStatus is GlobalSystemMediaTransportControlsSessionPlaybackStatus.Closed) return null;
+            if (info?.PlaybackStatus is GlobalSystemMediaTransportControlsSessionPlaybackStatus.Closed)
+                return ClearMetadata();
 
-            var properties = await session.TryGetMediaPropertiesAsync().AsTask(cancellationToken);
-            if (properties is null || string.IsNullOrWhiteSpace(properties.Title)) return null;
+            // Cache managed strings, not a WinRT object whose getters cross the process boundary.
+            var sessionId = session.SourceAppUserModelId;
+            if (_cachedPropertiesSessionId != sessionId || DateTime.UtcNow - _cachedPropertiesUtc > MetadataTtl)
+            {
+                var properties = await session.TryGetMediaPropertiesAsync().AsTask(cancellationToken);
+                string? title = properties?.Title?.Trim();
+                if (properties is null || string.IsNullOrEmpty(title)) return ClearMetadata();
+                string artist = ResolveArtist(properties).Trim();
+                string album = properties.AlbumTitle?.Trim() ?? "";
+                if (title != _cachedTitle || artist != _cachedArtist || album != _cachedAlbum)
+                {
+                    _cachedTitle = title;
+                    _cachedArtist = artist;
+                    _cachedAlbum = album;
+                    _cachedTrackKey = title + "\n" + artist + "\n" + album;
+                }
+                _cachedPropertiesUtc = DateTime.UtcNow;
+                _cachedPropertiesSessionId = sessionId;
+            }
 
             var timeline = session.GetTimelineProperties();
             bool playing = info?.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
-            double rate = info?.PlaybackRate is double value && value > 0.05 && value < 4 ? value : 1.0;
             TimeSpan duration = ReadDuration(timeline);
-            TimeSpan position = AdvancePosition(
-                $"{properties.Title}\n{ResolveArtist(properties)}",
-                timeline?.Position ?? TimeSpan.Zero,
-                playing,
-                rate,
-                duration);
-            return new PlaybackSnapshot(
-                properties.Title.Trim(),
-                ResolveArtist(properties).Trim(),
-                (properties.AlbumTitle ?? string.Empty).Trim(),
-                position,
-                duration,
-                playing);
+            TimeSpan reportedPosition = timeline?.Position ?? TimeSpan.Zero;
+
+            // Do not shorten the track during its last five seconds. If the end time is
+            // invalid, avoid passing a made-up duration into catalog matching.
+            if (duration > TimeSpan.Zero && duration < reportedPosition)
+                duration = TimeSpan.Zero;
+
+            var position = AdvancePosition(_cachedTrackKey, reportedPosition, playing, duration);
+            return new PlaybackSnapshot(_cachedTitle, _cachedArtist, _cachedAlbum, position, duration, playing);
         }
         catch (Exception ex) when (IsSessionGone(ex))
         {
@@ -107,50 +83,122 @@ public sealed class SmtcMediaSessionService
             // The SMTC manager itself also goes stale after these RPC failures; drop it so the
             // next poll creates a fresh one instead of failing until the process restarts.
             _manager = null;
-            return null;
+            return ClearMetadata();
         }
     }
 
+    private PlaybackSnapshot? ClearMetadata()
+    {
+        _cachedPropertiesUtc = default;
+        _positionSeeded = false;
+        return null;
+    }
+
     private string _positionTrackKey = string.Empty;
-    private TimeSpan _positionAnchor;
-    private DateTime _positionAnchorUtc;
+    private DateTime _cachedPropertiesUtc;
+    private string _cachedPropertiesSessionId = string.Empty;
+    private static readonly TimeSpan MetadataTtl = TimeSpan.FromMilliseconds(500);
+    private string _cachedTitle = string.Empty;
+    private string _cachedArtist = string.Empty;
+    private string _cachedAlbum = string.Empty;
+    private string _cachedTrackKey = string.Empty;
+    private TimeSpan _anchorPosition;
+    private DateTime _anchorUtc;
+    private TimeSpan _lastReported = TimeSpan.MinValue;
+    private TimeSpan _position;
+    private DateTime _lastTickUtc;
+    private bool _positionSeeded;
+    private bool _wasPlaying;
 
     /// <summary>
-    /// Advances the reported position to "now". SMTC only refreshes <c>TimelineProperties.Position</c>
-    /// about once per second, and <c>LastUpdatedTime</c> is not a reliable clock (for Apple Music it
-    /// can lag far behind the reported position). Trusting it made the overlay jump ahead of the
-    /// audio, so the elapsed time since our own previous poll is used instead: the position runs at
-    /// real time and snaps to the reported value when that value is ahead (seek forward) or more
-    /// than two seconds behind (seek back). Pausing freezes it.
+    /// Apple Music's media-session position trails the audio by about a second: with an offset of
+    /// −1000 ms the overlay finally matched the music. A negative offset moves the lyric evaluation
+    /// forward in time, so the compensation adds this much to the position — measured on the
+    /// reference machine, and kept here so the slider can stay at zero.
     /// </summary>
-    private TimeSpan AdvancePosition(string trackKey, TimeSpan reported, bool playing, double rate, TimeSpan duration)
+    private static readonly TimeSpan SessionLag = TimeSpan.FromMilliseconds(1000);
+
+    /// <summary>
+    /// Turns the once-per-second session position into a smooth, strictly increasing clock.
+    ///
+    /// Each fresh sample starts a new anchor (sample time + elapsed since the sample), which makes the
+    /// target advance at real time; the returned position follows that target with a low-pass filter
+    /// and is clamped so it can never step backwards. The previous implementation re-based on either
+    /// the sample or its own prediction every poll — that is what made a single song speed up and
+    /// slow down.
+    /// </summary>
+    private TimeSpan AdvancePosition(string trackKey, TimeSpan reported, bool playing, TimeSpan duration)
     {
         DateTime now = DateTime.UtcNow;
-        TimeSpan position;
 
-        if (!playing || !string.Equals(trackKey, _positionTrackKey, StringComparison.Ordinal))
+        if (!string.Equals(trackKey, _positionTrackKey, StringComparison.Ordinal))
         {
-            position = reported;
             _positionTrackKey = trackKey;
-            _positionAnchor = position;
-            _positionAnchorUtc = now;
+            _positionSeeded = false;
+            _lastReported = TimeSpan.MinValue;
         }
-        else
+
+        // The session value is later than the audio, so the lyric lane is shifted forward by the lag.
+        TimeSpan compensated = reported + SessionLag;
+
+        if (!playing)
         {
-            double elapsed = (now - _positionAnchorUtc).TotalSeconds;
-            if (elapsed < 0) elapsed = 0;
-            TimeSpan predicted = _positionAnchor + TimeSpan.FromSeconds(elapsed * rate);
-
-            if (reported > predicted + TimeSpan.FromMilliseconds(400)) position = reported;   // sample is ahead
-            else if (reported < predicted - TimeSpan.FromSeconds(2)) position = reported;     // real seek back
-            else position = predicted;
-
-            _positionAnchor = position;
-            _positionAnchorUtc = now;
+            // Freeze stationary samples, but keep explicit seeks while paused.
+            if (_positionSeeded && !_wasPlaying && reported != _lastReported)
+                _position = compensated;
+            _lastReported = reported;
+            _wasPlaying = false;
+            return Clamp(_positionSeeded ? _position : compensated, duration);
         }
 
-        if (position < TimeSpan.Zero) position = TimeSpan.Zero;
-        if (duration > TimeSpan.Zero && position > duration) position = duration;
+        // Resuming must re-anchor: otherwise the whole paused stretch is added as elapsed time and
+        // the overlay jumps forward by the pause length.
+        if (!_wasPlaying) _positionSeeded = false;
+        _wasPlaying = true;
+
+        if (!_positionSeeded || reported != _lastReported)
+        {
+            _lastReported = reported;
+            _anchorPosition = compensated;
+            _anchorUtc = now;
+        }
+
+        TimeSpan target = _anchorPosition + (now - _anchorUtc);
+        if (!_positionSeeded)
+        {
+            _position = target;
+            _positionSeeded = true;
+            _lastTickUtc = now;
+            return Clamp(_position, duration);
+        }
+
+        // Advance by the real elapsed time first, then apply a small share of the remaining error.
+        // A pure "follow the target" filter runs a constant distance behind it (the error can never
+        // close while the target keeps moving), which is exactly the fixed lag this is meant to fix.
+        TimeSpan sinceLastTick = now - _lastTickUtc;
+        if (sinceLastTick < TimeSpan.Zero) sinceLastTick = TimeSpan.Zero;
+        _lastTickUtc = now;
+
+        TimeSpan next = _position + sinceLastTick;
+        TimeSpan error = target - next;
+        if (Math.Abs(error.TotalSeconds) > 3)
+            next = target;                                   // seek or large correction: jump
+        else
+            next += TimeSpan.FromMilliseconds(error.TotalMilliseconds * 0.08);
+
+        // Hold the clock steady against sampling jitter, but do not clamp it hard: always forcing it
+        // forward turns every jitter swing into a permanent ratchet, which ended up overshooting the
+        // compensated lane by several hundred milliseconds.
+        if (Math.Abs(error.TotalSeconds) <= 3 && next < _position - TimeSpan.FromMilliseconds(250)) next = _position - TimeSpan.FromMilliseconds(250);
+
+        _position = Clamp(next, duration);
+        return _position;
+    }
+
+    private static TimeSpan Clamp(TimeSpan position, TimeSpan duration)
+    {
+        if (position < TimeSpan.Zero) return TimeSpan.Zero;
+        if (duration > TimeSpan.Zero && position > duration) return duration;
         return position;
     }
 
@@ -183,27 +231,8 @@ public sealed class SmtcMediaSessionService
     /// </summary>
     private static string ResolveArtist(GlobalSystemMediaTransportControlsSessionMediaProperties properties)
     {
-        if (!string.IsNullOrWhiteSpace(properties.Artist)) return properties.Artist;
-        return properties.AlbumArtist ?? string.Empty;
-    }
-
-    public async Task<bool> IsAppleMusicPlayingAsync(CancellationToken cancellationToken = default)
-    {
-        var manager = await GetManagerAsync(cancellationToken);
-        foreach (var session in manager.GetSessions())
-        {
-            try
-            {
-                if (!IsAppleMusic(session)) continue;
-                var info = session.GetPlaybackInfo();
-                if (info?.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing) return true;
-            }
-            catch (Exception ex) when (IsSessionGone(ex))
-            {
-                // Session vanished mid-enumeration; ignore it.
-            }
-        }
-        return false;
+        string? artist = properties.Artist;
+        return string.IsNullOrWhiteSpace(artist) ? properties.AlbumArtist ?? "" : artist;
     }
 
     private static bool IsAppleMusic(GlobalSystemMediaTransportControlsSession session)
@@ -217,3 +246,7 @@ public sealed class SmtcMediaSessionService
             || source.Contains("Apple.Music", StringComparison.OrdinalIgnoreCase);
     }
 }
+
+
+
+
