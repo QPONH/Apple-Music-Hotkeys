@@ -111,11 +111,38 @@ internal sealed class AppleMusicAgent : IDisposable
         if (!WindowProbe.Wait(0, token)) return false;
         var probe = Task.Run(() =>
         {
-            try { return ControlsReady(window, pid); }
+            try { return ProbeControls(window, pid, ChildWindows(window), ControlsReady); }
             finally { WindowProbe.Release(); }
         });
         try { return await probe.WaitAsync(TimeSpan.FromMilliseconds(500), token); }
         catch (TimeoutException) { return false; }
+    }
+
+    // On another virtual desktop the top-level UIA tree may contain only the
+    // caption buttons. The WinUI content HWND still exposes the player controls.
+    internal static bool ProbeControls(nint window, int pid,
+        IEnumerable<(nint Handle, int Pid, string Class)> children, Func<nint, int, bool> ready)
+    {
+        if (ready(window, pid)) return true;
+        foreach (var child in children)
+        {
+            if (child.Pid != pid || child.Class is not
+                ("Microsoft.UI.Content.DesktopChildSiteBridge" or "InputSiteWindowClass")) continue;
+            if (ready(child.Handle, pid)) return true;
+        }
+        return false;
+    }
+
+    private static IEnumerable<(nint, int, string)> ChildWindows(nint window)
+    {
+        var handles = new List<nint>();
+        EnumChildWindows(window, (child, _) => { handles.Add(child); return true; }, 0);
+        var name = new StringBuilder(128);
+        foreach (var child in handles)
+        {
+            if (GetWindowThreadProcessId(child, out int pid) != 0 && GetClassName(child, name, name.Capacity) > 0)
+                yield return (child, pid, name.ToString());
+        }
     }
 
     private static bool ControlsReady(nint window, int pid)
@@ -125,11 +152,12 @@ internal sealed class AppleMusicAgent : IDisposable
             var root = AutomationElement.FromHandle(window);
             if (root.Current.ProcessId != pid) return false;
             var id = AutomationElement.AutomationIdProperty;
-            return root.FindFirst(TreeScope.Descendants, new AndCondition(
+            var control = root.FindFirst(TreeScope.Descendants, new AndCondition(
                 new OrCondition(new PropertyCondition(id, "VolumeButton"),
                     new PropertyCondition(id, "ShuffleButton"),
                     new PropertyCondition(id, "TransportControl_PlayPauseStop")),
-                new PropertyCondition(AutomationElement.IsEnabledProperty, true))) != null;
+                new PropertyCondition(AutomationElement.IsEnabledProperty, true)));
+            return control?.Current.ProcessId == pid;
         }
         catch (Exception ex) when (ex is ElementNotAvailableException or COMException or ArgumentException
             or InvalidOperationException or UnauthorizedAccessException)
@@ -199,7 +227,7 @@ internal sealed class AppleMusicAgent : IDisposable
             token.ThrowIfCancellationRequested();
             if (await MediaReadyAsync(player, agent, token) || await ControlsReadyAsync(player, token)) break;
             if (!hotkey || attempt >= 2)
-                throw new InvalidOperationException("Apple Music 尚未就绪，请打开主窗口或手动播放一首歌后重试。");
+                throw new InvalidOperationException("未检测到 Apple Music 的可用媒体会话或已启用的播放控件。");
             await Task.Delay(100, token);
         }
         token.ThrowIfCancellationRequested();
@@ -315,6 +343,11 @@ internal sealed class AppleMusicAgent : IDisposable
     private delegate int Exec(nint self, nint request, out nint operation);
     private delegate int Cleanup(nint self, int pid, out int status);
 
+    private delegate bool EnumWindowProc(nint window, nint data);
+    [DllImport("user32.dll")] private static extern bool EnumChildWindows(nint parent, EnumWindowProc callback, nint data);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint window, out int pid);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetClassName(nint window, StringBuilder name, int capacity);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern int GetPackageFamilyName(SafeProcessHandle process, ref uint length, StringBuilder name);
     [DllImport("kernel32.dll")]

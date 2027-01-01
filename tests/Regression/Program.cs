@@ -199,7 +199,30 @@ try
         !AppleMusicAgent.SessionReady(PlaybackStatus.Paused, false, now, started, now),
         "do not open library during shell startup or shutdown");
 
+    (nint Handle, int Pid, string Class)[] windows =
+    [
+        (2, 42, "ReunionWindowingCaptionControls"),
+        (3, 99, "Microsoft.UI.Content.DesktopChildSiteBridge"),
+        (4, 42, "Microsoft.UI.Content.DesktopChildSiteBridge"),
+        (5, 42, "InputSiteWindowClass")
+    ];
+    var visited = new List<nint>();
+    bool Probe(nint enabled)
+    {
+        visited.Clear();
+        return AppleMusicAgent.ProbeControls(1, 42, windows, (hwnd, pid) =>
+        {
+            visited.Add(hwnd);
+            return pid == 42 && hwnd == enabled;
+        });
+    }
+    Check(Probe(1) && visited.Count == 1, "visible main window does not enumerate child controls");
+    Check(Probe(4) && visited.SequenceEqual(new nint[] { 1, 4 }), "cross-desktop player is reachable through the WinUI bridge");
+    Check(Probe(5) && visited.SequenceEqual(new nint[] { 1, 4, 5 }), "nested WinUI input site is reachable");
+    Check(!Probe(3) && !Probe(2) && !Probe(0), "unrelated processes, caption and unready shell cannot open the library");
+
     int calls = 0, polls = 0;
+    string? timeoutMessage = null;
     ulong target = 0;
     async Task<string> Recover(AppleQueueState[] states, bool allow = true, bool active = false,
         bool output = true, CancellationToken token = default, int unavailable = 0, bool failPlay = false,
@@ -218,7 +241,7 @@ try
                 (ms, ct) => { if (calls == 0) polls++; return Task.Delay(0, ct); }, token, seconds)).ToString();
         }
         catch (InvalidOperationException) { return "blocked"; }
-        catch (TimeoutException) { return "timeout"; }
+        catch (TimeoutException ex) { timeoutMessage = ex.Message; return "timeout"; }
         catch (OperationCanceledException) { return "cancelled"; }
     }
     AppleQueueState ready = new(28, 29), cold = new(0, 90);
@@ -228,6 +251,11 @@ try
     Check(await Recover([default, cold], unavailable:4) == "QueueStarted" && calls == 1 && polls == 5, "wait for UI then empty then populated queue");
     Check(await Recover([ready], unavailable:100) == "timeout" && calls == 0 && polls == 60, "never issue play while startup remains blocked");
     Check(await Recover([ready], unavailable:5, seconds:1) == "timeout" && calls == 0 && polls == 2, "short queue timeout");
+    Check(timeoutMessage?.Contains("loading") == true, "report last connection failure at deadline");
+    Check(await Recover([default], unavailable:1, seconds:1) == "timeout" && calls == 0 &&
+        timeoutMessage?.Contains("没有可播放的歌曲") == true, "empty queue after connection is distinct from inaccessible controls");
+    Check(await Recover([cold], unavailable:2) == "QueueStarted" && calls == 1 && target == cold.Next,
+        "cold start after delayed control discovery plays the first queued item once");
     Check(await Recover([ready], unavailable:65, seconds:40) == "Resumed" && calls == 1 && polls == 65, "queue timeout can exceed 30 seconds");
     Check(await Recover([..new AppleQueueState[16], cold]) == "QueueStarted" && polls == 16 && calls == 1, "slow queue loading");
     Check(await Recover([ready], failPlay:true) == "blocked" && calls == 1, "never retry failed play");

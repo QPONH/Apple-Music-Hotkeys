@@ -93,7 +93,15 @@ internal sealed class StartupPlaybackRecoveryService
         int maxPolls = timeoutSeconds * 1000 / pollMs;
         using var readiness = CancellationTokenSource.CreateLinkedTokenSource(token);
         readiness.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
-        TimeoutException TimedOut() => new($"等待 Apple Music 待播清单超时（{timeoutSeconds} 秒）。请检查播放器是否已就绪并有待播歌曲。");
+        Exception? lastFailure = null;
+        bool receivedEmptyQueue = false;
+        TimeoutException TimedOut()
+        {
+            string reason = lastFailure?.Message ?? (receivedEmptyQueue
+                ? "已连接 Apple Music，但待播清单中没有可播放的歌曲。"
+                : "尚未收到 Apple Music 的清单响应。");
+            return new TimeoutException($"待播清单识别超时（{timeoutSeconds} 秒）。{reason}", lastFailure);
+        }
         for (int attempt = 0; ; ++attempt)
         {
             token.ThrowIfCancellationRequested();
@@ -104,6 +112,8 @@ internal sealed class StartupPlaybackRecoveryService
             {
                 // Probe immediately. Only queue reads may be retried, never Play.
                 state = await read(readiness.Token);
+                lastFailure = null;
+                receivedEmptyQueue = state == default;
             }
             catch (OperationCanceledException) when (!token.IsCancellationRequested && readiness.IsCancellationRequested)
             {
@@ -113,8 +123,8 @@ internal sealed class StartupPlaybackRecoveryService
                  ex is COMException && ex.HResult != unchecked((int)0x80070005))
             {
                 token.ThrowIfCancellationRequested();
-                if (attempt >= maxPolls || readiness.IsCancellationRequested)
-                    throw new TimeoutException($"待播清单识别超时（{timeoutSeconds} 秒）。{ex.Message}", ex);
+                lastFailure = ex;
+                if (attempt >= maxPolls || readiness.IsCancellationRequested) throw TimedOut();
                 state = default;
             }
             token.ThrowIfCancellationRequested();
